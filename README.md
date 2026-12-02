@@ -96,38 +96,6 @@ Unity 2022.3 Built-in 프로젝트에서 아래 필수 패키지를 먼저 설�
 
 ---
 
-## 안전한 업그레이드 안내
-
-기존 `v1.0.0` 태그는 변경되지 않으며, `#main`으로 업데이트해도 **구 경로의 기존 출력물은 자동 이동·삭제되지 않습니다.** 기존 씬과 프리팹이 참조하는 구 에셋은 그대로 유지됩니다.
-
-### `v1.0.0` 대비 바뀐 출력 구조
-
-- **베이크**: `<출력 폴더>/<프리팹명>_...` → `<출력 폴더>/<원본 GUID>/` 아래 고정 파일명(`AlbedoAlpha.png`, `NormalDepthAO.png`, `Mask.png`, `SliceBoundsLUT.png`, `Impostor.mat`)
-- **LOD 프리팹**: `Assets/ImpostorSystem/Prefabs/<프리팹명>_Impostor.prefab`(+ 공용 `Meshes/Generated`, `Materials/Generated`) → 기본 제안 경로 `Assets/ImpostorSystem/Prefabs/<원본 GUID>/<프리팹명>_Impostor.prefab`(+ 프리팹 옆 `<출력프리팹경로>_Generated/`)
-- **청크 병합**: `<출력 폴더>/<루트명>_Chunks.asset` 매니페스트가 추가되어 소유권과 비활성화한 원본 나무를 추적합니다.
-
-### `v1.0.0` → `#main` 전환 절차
-
-1. 업그레이드 전 프로젝트 변경 사항을 커밋하거나 백업하고, `Packages/manifest.json`의 URL을 `#main`으로 변경합니다.
-2. 갱신할 수종을 **원본 3D 프리팹**으로 다시 베이크합니다. 결과물은 새 `<원본 GUID>/` 하위 폴더에 저장되며 기존 경로의 머티리얼·텍스처는 건드리지 않습니다.
-3. 새로 베이크된 머티리얼로 LOD 프리팹을 다시 빌드한 뒤, 씬과 Terrain의 기존 참조를 새 LOD 프리팹으로 교체합니다.
-4. 청크 병합을 사용 중이라면 씬을 저장한 상태에서 기존 `v1.0.0`의 `<루트명>_MergedImpostors` 루트 오브젝트를 삭제(또는 이름 변경)하고 새 베이크 머티리얼로 다시 병합합니다. 비균일 스케일이나 X/Z 회전이 있는 나무가 보고되면 콘솔 안내에 따라 정리한 뒤 재실행하세요.
-5. 모든 씬·프리팹 참조 교체와 렌더링 확인이 끝난 뒤, 더 이상 참조되지 않는 구 경로의 베이크 파일, 구 프리팹, `Assets/ImpostorSystem/Meshes/Generated/`, `Assets/ImpostorSystem/Materials/Generated/`를 정리합니다.
-
-> **프리팹 이름 변경 시**: 원본 GUID가 유지되면 재베이크해도 아틀라스와 머티리얼의 경로 및 참조가 유지됩니다. 기존 LOD 프리팹을 갱신하려면 자동 제안 경로 대신 해당 LOD 프리팹의 경로를 지정하세요.
-
----
-
-## 로컬 패키지로 개발하기
-
-1. 저장소를 로컬에 클론합니다.
-2. 테스트 프로젝트의 `Window > Package Manager > + > Add package from disk...`에서 클론한 저장소 루트의 `package.json`을 선택합니다.
-3. 클론의 스크립트나 셰이더를 수정하고 저장한 뒤 Unity로 돌아가 변경을 확인합니다. 테스트를 위해 커밋하거나 푸시할 필요는 없습니다.
-
-Git URL로 설치한 패키지의 `Library/PackageCache`는 직접 수정하지 마세요. 캐시가 갱신되면 변경 사항이 사라질 수 있습니다.
-
----
-
 ## 선택 샘플: Udon Controllers 임포트
 
 런타임 품질 프리셋 전환과 시간대별 태양 색조 동기화를 위한 UdonSharp 스크립트는 **Package Manager 샘플**로 선택 제공됩니다. 임포트 전 **VRChat Worlds SDK(UdonSharp 포함)**와 **Unity UI(`com.unity.ugui`)**가 설치되어 있어야 합니다.
