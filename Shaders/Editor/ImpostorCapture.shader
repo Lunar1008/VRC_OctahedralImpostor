@@ -41,6 +41,7 @@ Shader "Hidden/ImpostorSystem/Capture"
             half4 _Color;
             half _Cutoff;
             sampler2D _BumpMap;
+            float4 _BumpMap_ST;
             half _BumpScale;
             half _Smoothness;
             half _Translucency;
@@ -62,7 +63,7 @@ Shader "Hidden/ImpostorSystem/Capture"
             struct v2f
             {
                 float4 pos : SV_POSITION;
-                float2 uv : TEXCOORD0;
+                float4 uv : TEXCOORD0;
                 float3 worldPos : TEXCOORD1;
                 float3 worldNormal : TEXCOORD2;
                 float4 worldTangent : TEXCOORD3;
@@ -77,7 +78,8 @@ Shader "Hidden/ImpostorSystem/Capture"
             {
                 v2f o;
                 o.pos = UnityObjectToClipPos(v.vertex);
-                o.uv = TRANSFORM_TEX(v.uv, _MainTex);
+                o.uv.xy = TRANSFORM_TEX(v.uv, _MainTex);
+                o.uv.zw = TRANSFORM_TEX(v.uv, _BumpMap);
                 o.worldPos = mul(unity_ObjectToWorld, v.vertex).xyz;
                 o.worldNormal = mul(v.normal, (float3x3)unity_WorldToObject);
                 o.worldTangent = float4(mul((float3x3)unity_ObjectToWorld, v.tangent.xyz), v.tangent.w * unity_WorldTransformParams.w);
@@ -86,7 +88,7 @@ Shader "Hidden/ImpostorSystem/Capture"
 
             float4 frag(v2f i, float facing : VFACE) : SV_Target
             {
-                half4 albedo = tex2D(_MainTex, i.uv) * _Color;
+                half4 albedo = tex2D(_MainTex, i.uv.xy) * _Color;
                 clip(albedo.a - _Cutoff);
 
                 if (_CaptureMode < 0.5)
@@ -97,7 +99,7 @@ Shader "Hidden/ImpostorSystem/Capture"
                     float3 normal = SafeNormalize(i.worldNormal);
                     float3 tangent = SafeNormalize(i.worldTangent.xyz);
                     float3 bitangent = cross(normal, tangent) * i.worldTangent.w;
-                    float3 tangentNormal = UnpackNormalWithScale(tex2D(_BumpMap, i.uv), _BumpScale);
+                    float3 tangentNormal = UnpackNormalWithScale(tex2D(_BumpMap, i.uv.zw), _BumpScale);
                     float3 worldNormal = SafeNormalize(tangent * tangentNormal.x + bitangent * tangentNormal.y + normal * tangentNormal.z);
                     worldNormal *= facing > 0.0 ? 1.0 : -1.0;
 

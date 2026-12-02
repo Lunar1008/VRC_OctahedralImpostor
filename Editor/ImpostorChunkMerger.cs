@@ -2,9 +2,11 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
+using System.Text;
 using ImpostorSystem.Editor;
 using TriInspector;
 using UnityEditor;
+using UnityEditor.SceneManagement;
 using UnityEngine;
 using UnityEngine.SceneManagement;
 
@@ -114,6 +116,13 @@ namespace ImpostorSystem.EditorTools
         // Vertex footprint of the 8-slice contract: position (12) + three Vector4 streams (48).
         const int BytesPerVertex = 60;
 
+        const string UndoName = "Merge Impostor Chunks";
+        const string ChunkKeyword = "_CHUNK_MODE";
+
+        // Relative float error of composed transforms that still reduce exactly to position, yaw and uniform scale.
+        const float TransformTolerance = 1e-3f;
+        const int MaxListedProblems = 10;
+
         static readonly Vector2[] Corners =
         {
             new Vector2(0f, 0f),
@@ -127,8 +136,26 @@ namespace ImpostorSystem.EditorTools
             public Vector3 worldPosition;
             public float yawRadians;
             public float scale;
-            public float radius;
             public GameObject source;
+        }
+
+        sealed class ChunkOutput
+        {
+            public string folder;
+            public string rootName;
+            public Scene scene;
+            public string sourceId;
+            public UnityEngine.Object[] sourceAssets;
+            public ImpostorChunkManifest manifest;
+            public GameObject root;
+
+            public string RootObjectName => rootName + "_MergedImpostors";
+
+            public string MaterialPath => folder + "/" + rootName + "_Chunk.mat";
+
+            public string ManifestPath => folder + "/" + rootName + "_Chunks.asset";
+
+            public string MeshPath(Vector2Int key) => folder + "/" + rootName + "_Chunk_" + key.x + "_" + key.y + ".asset";
         }
 
         public static ChunkMergeStats MergeFromParent(Transform parent, Material baseMaterial, ChunkMergeSettings settings, out GameObject mergedRoot)
@@ -140,26 +167,55 @@ namespace ImpostorSystem.EditorTools
                 return default;
             }
 
-            if (baseMaterial == null)
-            {
-                Debug.LogError("[ImpostorChunks] An impostor base material is required.");
-                return default;
-            }
-
-            if (!ValidateSettings(settings, out string outputFolder))
+            if (!ValidateMaterial(baseMaterial) || !ValidateSettings(settings, out string outputFolder) || !CheckParentHoldsNoChunks(parent))
             {
                 return default;
             }
 
+            if (!TryOpenOutput(parent.gameObject, CollectRendererAssets(parent), parent.gameObject.scene, outputFolder, ResolveRootName(parent.name), out ChunkOutput output))
+            {
+                return default;
+            }
+
+            HashSet<GameObject> ownedDisabled = ResolveOwnedDisabled(output);
             var samples = new List<TreeSample>();
-            CollectSceneTrees(parent, samples);
+            var problems = new List<string>();
+            foreach (Transform treeRoot in CollectSceneTreeRoots(parent, ownedDisabled))
+            {
+                if (TryReduceTransform(treeRoot.localToWorldMatrix, out float yawRadians, out float scale, out string problem))
+                {
+                    samples.Add(new TreeSample
+                    {
+                        worldPosition = treeRoot.position,
+                        yawRadians = yawRadians,
+                        scale = scale,
+                        source = treeRoot.gameObject
+                    });
+                }
+                else
+                {
+                    problems.Add(HierarchyPath(treeRoot) + ": " + problem);
+                }
+            }
+
+            if (problems.Count > 0)
+            {
+                Debug.LogError(
+                    "[ImpostorChunks] " + problems.Count + " tree(s) under '" + parent.name +
+                    "' cannot be represented by impostor chunks, which support only Y-axis rotation and uniform positive scale:" +
+                    FormatProblems(problems) +
+                    "\nReset their X/Z rotation and use uniform positive scale (parents included), or move them out of '" + parent.name + "', then merge again.",
+                    parent);
+                return default;
+            }
+
             if (samples.Count == 0)
             {
                 Debug.LogError("[ImpostorChunks] '" + parent.name + "' contains no mesh renderers to merge.");
                 return default;
             }
 
-            return Merge(samples, baseMaterial, settings, outputFolder, ResolveRootName(parent.name), 0f, parent.gameObject.scene, out mergedRoot);
+            return Merge(samples, baseMaterial, settings, output, ownedDisabled, out mergedRoot);
         }
 
         public static ChunkMergeStats MergeFromTerrain(Terrain terrain, int prototypeIndex, Material baseMaterial, ChunkMergeSettings settings, out GameObject mergedRoot)
@@ -171,9 +227,8 @@ namespace ImpostorSystem.EditorTools
                 return default;
             }
 
-            if (baseMaterial == null)
+            if (!ValidateMaterial(baseMaterial))
             {
-                Debug.LogError("[ImpostorChunks] An impostor base material is required.");
                 return default;
             }
 
@@ -192,49 +247,287 @@ namespace ImpostorSystem.EditorTools
                 return default;
             }
 
+            if (!TryOpenOutput(terrain, new UnityEngine.Object[] { terrain.terrainData }, terrain.gameObject.scene, outputFolder, ResolveRootName(terrain.name + "_Prototype" + prototypeIndex), out ChunkOutput output))
+            {
+                return default;
+            }
+
             var samples = new List<TreeSample>();
-            CollectTerrainTrees(terrain, prototypeIndex, samples);
+            var problems = new List<string>();
+            CollectTerrainTrees(terrain, prototypeIndex, samples, problems);
+            if (problems.Count > 0)
+            {
+                Debug.LogError(
+                    "[ImpostorChunks] " + problems.Count + " instance(s) of terrain prototype " + prototypeIndex +
+                    " cannot be represented by impostor chunks, which support only uniform positive scale:" +
+                    FormatProblems(problems) +
+                    "\nRepaint them with 'Lock Width to Height' enabled, then merge again.",
+                    terrain);
+                return default;
+            }
+
             if (samples.Count == 0)
             {
                 Debug.LogError("[ImpostorChunks] Terrain has no instances of prototype " + prototypeIndex + ".");
                 return default;
             }
 
-            float prototypeRadius = ResolvePrototypeRadius(prototypes[prototypeIndex]);
-            return Merge(samples, baseMaterial, settings, outputFolder, ResolveRootName(terrain.name + "_Prototype" + prototypeIndex), prototypeRadius, terrain.gameObject.scene, out mergedRoot);
+            return Merge(samples, baseMaterial, settings, output, ResolveOwnedDisabled(output), out mergedRoot);
+        }
+
+        static bool ValidateMaterial(Material baseMaterial)
+        {
+            if (ImpostorMaterialContract.IsValid(baseMaterial))
+            {
+                return true;
+            }
+
+            Debug.LogError(
+                "[ImpostorChunks] The impostor base material must use the '" + OctahedralImpostorBaker.OutputShaderName +
+                "' shader with its albedo, normal and slice-bounds LUT atlases assigned. Bake the tree and use the baked material.",
+                baseMaterial);
+            return false;
+        }
+
+        static bool CheckParentHoldsNoChunks(Transform parent)
+        {
+            foreach (Renderer renderer in parent.GetComponentsInChildren<Renderer>(true))
+            {
+                foreach (Material material in renderer.sharedMaterials)
+                {
+                    if (material != null && material.IsKeywordEnabled(ChunkKeyword))
+                    {
+                        Debug.LogError("[ImpostorChunks] '" + HierarchyPath(renderer.transform) + "' is a merged impostor chunk. Select the parent of the original trees, not a merged impostor root.", renderer);
+                        return false;
+                    }
+                }
+            }
+
+            return true;
+        }
+
+        static bool TryOpenOutput(UnityEngine.Object source, UnityEngine.Object[] sourceAssets, Scene scene, string folder, string rootName, out ChunkOutput output)
+        {
+            output = null;
+            if (!scene.IsValid() || !scene.isLoaded || string.IsNullOrEmpty(scene.path) || EditorSceneManager.IsPreviewScene(scene))
+            {
+                Debug.LogError("[ImpostorChunks] '" + source.name + "' must be in a scene saved as an asset. Save the scene, then merge again.", source);
+                return false;
+            }
+
+            var candidate = new ChunkOutput
+            {
+                folder = folder,
+                rootName = rootName,
+                scene = scene,
+                sourceId = ObjectId(source),
+                sourceAssets = sourceAssets
+            };
+
+            candidate.manifest = AssetDatabase.LoadMainAssetAtPath(candidate.ManifestPath) as ImpostorChunkManifest;
+            if (candidate.manifest == null && ImpostorAssetPaths.IsOccupied(candidate.ManifestPath))
+            {
+                Debug.LogError("[ImpostorChunks] '" + candidate.ManifestPath + "' already exists but is not a chunk manifest, so it was left untouched. Move or delete it, or choose another output folder.");
+                return false;
+            }
+
+            if (candidate.manifest != null)
+            {
+                if (candidate.manifest.sourceId != candidate.sourceId && !CanAdoptOutput(candidate.manifest.sourceId, scene, out string owner))
+                {
+                    Debug.LogError("[ImpostorChunks] The chunk output '" + candidate.ManifestPath + "' belongs to " + owner + ". Choose another output folder or rename '" + source.name + "', then merge again.", source);
+                    return false;
+                }
+
+                candidate.root = ResolveObject(candidate.manifest.rootId) as GameObject;
+                if (candidate.root != null && candidate.root.scene != scene)
+                {
+                    candidate.root = null;
+                }
+            }
+
+            foreach (GameObject sceneRoot in scene.GetRootGameObjects())
+            {
+                if (sceneRoot != candidate.root && sceneRoot.name == candidate.RootObjectName)
+                {
+                    Debug.LogError("[ImpostorChunks] Scene root '" + sceneRoot.name + "' was not created for this chunk output, so it was left untouched. Rename or delete it, then merge again.", sceneRoot);
+                    return false;
+                }
+            }
+
+            if (candidate.root != null)
+            {
+                List<string> foreign = FindForeignContent(candidate.root, candidate.manifest);
+                if (foreign.Count > 0)
+                {
+                    Debug.LogError("[ImpostorChunks] '" + candidate.root.name + "' holds content the chunk merger did not create:" + FormatProblems(foreign) + "\nMove it out of the merged root, then merge again.", candidate.root);
+                    return false;
+                }
+            }
+
+            output = candidate;
+            return true;
+        }
+
+        static bool CanAdoptOutput(string ownerId, Scene scene, out string owner)
+        {
+            owner = "another source";
+            if (string.IsNullOrEmpty(ownerId) || !GlobalObjectId.TryParse(ownerId, out GlobalObjectId id))
+            {
+                return false;
+            }
+
+            string ownerSceneGuid = id.assetGUID.ToString();
+            if (ownerSceneGuid != AssetDatabase.AssetPathToGUID(scene.path))
+            {
+                string ownerScenePath = AssetDatabase.GUIDToAssetPath(ownerSceneGuid);
+                owner = "a source in scene '" + (string.IsNullOrEmpty(ownerScenePath) ? ownerSceneGuid : ownerScenePath) + "'";
+                return false;
+            }
+
+            UnityEngine.Object previous = GlobalObjectId.GlobalObjectIdentifierToObjectSlow(id);
+            if (previous != null)
+            {
+                owner = "'" + previous.name + "' in this scene";
+                return false;
+            }
+
+            return true;
+        }
+
+        static List<string> FindForeignContent(GameObject root, ImpostorChunkManifest manifest)
+        {
+            var foreign = new List<string>();
+            if (root.GetComponents<Component>().Length != 1)
+            {
+                foreign.Add(root.name + " (components other than Transform)");
+            }
+
+            foreach (Transform chunk in root.transform)
+            {
+                if (!IsOwnedChunk(chunk, manifest))
+                {
+                    foreign.Add(HierarchyPath(chunk));
+                }
+            }
+
+            return foreign;
+        }
+
+        static bool IsOwnedChunk(Transform chunk, ImpostorChunkManifest manifest)
+        {
+            if (chunk.childCount != 0 || chunk.GetComponents<Component>().Length != 3)
+            {
+                return false;
+            }
+
+            MeshFilter filter = chunk.GetComponent<MeshFilter>();
+            MeshRenderer renderer = chunk.GetComponent<MeshRenderer>();
+            return filter != null && renderer != null && filter.sharedMesh != null &&
+                   manifest.meshes.Contains(filter.sharedMesh) && renderer.sharedMaterial == manifest.material;
+        }
+
+        static HashSet<GameObject> ResolveOwnedDisabled(ChunkOutput output)
+        {
+            var disabled = new HashSet<GameObject>();
+            if (output.manifest == null)
+            {
+                return disabled;
+            }
+
+            foreach (string id in output.manifest.disabledSourceIds)
+            {
+                if (ResolveObject(id) is GameObject source && source.scene == output.scene && !source.activeSelf)
+                {
+                    disabled.Add(source);
+                }
+            }
+
+            return disabled;
+        }
+
+        static string ObjectId(UnityEngine.Object target)
+        {
+            return GlobalObjectId.GetGlobalObjectIdSlow(target).ToString();
+        }
+
+        static UnityEngine.Object ResolveObject(string id)
+        {
+            return !string.IsNullOrEmpty(id) && GlobalObjectId.TryParse(id, out GlobalObjectId parsed)
+                ? GlobalObjectId.GlobalObjectIdentifierToObjectSlow(parsed)
+                : null;
+        }
+
+        static UnityEngine.Object[] CollectRendererAssets(Transform parent)
+        {
+            var assets = new HashSet<UnityEngine.Object>();
+            foreach (Renderer renderer in parent.GetComponentsInChildren<Renderer>(true))
+            {
+                assets.UnionWith(renderer.sharedMaterials);
+                if (renderer is SkinnedMeshRenderer skinned)
+                {
+                    assets.Add(skinned.sharedMesh);
+                }
+                else if (renderer.TryGetComponent(out MeshFilter filter))
+                {
+                    assets.Add(filter.sharedMesh);
+                }
+            }
+
+            var collected = new UnityEngine.Object[assets.Count];
+            assets.CopyTo(collected);
+            return collected;
+        }
+
+        static bool CheckTargets(ChunkOutput output, List<Vector2Int> keys, Material baseMaterial)
+        {
+            var targets = new List<string> { output.MaterialPath, output.ManifestPath };
+            foreach (Vector2Int key in keys)
+            {
+                targets.Add(output.MeshPath(key));
+            }
+
+            var aliasRoots = new List<UnityEngine.Object>(output.sourceAssets) { baseMaterial };
+            string aliased = ImpostorAssetPaths.FindReferencedTarget(targets, aliasRoots);
+            if (aliased != null)
+            {
+                Debug.LogError("[ImpostorChunks] '" + aliased + "' is a target of this merge but is used by the merge source or the base material, so it was left untouched. Choose another output folder or move that asset.");
+                return false;
+            }
+
+            foreach (string target in targets)
+            {
+                if (target != output.ManifestPath && !IsFreeOrOwned(output, target))
+                {
+                    Debug.LogError("[ImpostorChunks] '" + target + "' already exists but is not owned by this chunk output, so it was left untouched. Move or delete it, or choose another output folder.", AssetDatabase.LoadMainAssetAtPath(target));
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        static bool IsFreeOrOwned(ChunkOutput output, string path)
+        {
+            UnityEngine.Object current = AssetDatabase.LoadMainAssetAtPath(path);
+            if (current == null)
+            {
+                return !ImpostorAssetPaths.IsOccupied(path);
+            }
+
+            return output.manifest != null &&
+                   (current == output.manifest.material || (current is Mesh mesh && output.manifest.meshes.Contains(mesh)));
         }
 
         static ChunkMergeStats Merge(
             List<TreeSample> samples,
             Material baseMaterial,
             ChunkMergeSettings settings,
-            string outputFolder,
-            string rootName,
-            float defaultRadius,
-            Scene scene,
+            ChunkOutput output,
+            HashSet<GameObject> ownedDisabled,
             out GameObject mergedRoot)
         {
             mergedRoot = null;
-
-            Vector3 boundsCenter = Vector3.zero;
-            float materialRadius = 0f;
-            if (baseMaterial.HasProperty("_BoundsCenter"))
-            {
-                Vector4 center = baseMaterial.GetVector("_BoundsCenter");
-                boundsCenter = new Vector3(center.x, center.y, center.z);
-            }
-
-            if (baseMaterial.HasProperty("_ImpostorRadius"))
-            {
-                materialRadius = baseMaterial.GetFloat("_ImpostorRadius");
-            }
-
-            if (!(defaultRadius > 0f))
-            {
-                defaultRadius = 1f;
-            }
-
-            Material chunkMaterial = EnsureChunkMaterial(baseMaterial, outputFolder, rootName);
 
             var groups = new Dictionary<Vector2Int, List<TreeSample>>();
             var order = new List<Vector2Int>();
@@ -252,60 +545,107 @@ namespace ImpostorSystem.EditorTools
                 bucket.Add(sample);
             }
 
-            string rootObjectName = rootName + "_MergedImpostors";
-            GameObject root = FindExistingRoot(rootObjectName, scene);
+            if (!CheckTargets(output, order, baseMaterial))
+            {
+                return default;
+            }
+
+            Vector4 center = baseMaterial.GetVector("_BoundsCenter");
+            var boundsCenter = new Vector3(center.x, center.y, center.z);
+            // Same lower clamp the shader applies to _ImpostorRadius.
+            float radius = Mathf.Max(baseMaterial.GetFloat("_ImpostorRadius"), 1e-4f);
+
+            Undo.IncrementCurrentGroup();
+            int undoGroup = Undo.GetCurrentGroup();
+            Undo.SetCurrentGroupName(UndoName);
+            try
+            {
+                EnsureFolder(output.folder);
+                Material chunkMaterial = EnsureChunkMaterial(baseMaterial, output.MaterialPath);
+                GameObject root = PrepareRoot(output);
+
+                var stats = new ChunkMergeStats();
+                var meshes = new List<Mesh>(order.Count);
+                foreach (Vector2Int key in order)
+                {
+                    List<TreeSample> bucket = groups[key];
+                    var origin = new Vector3(key.x * settings.chunkSize, 0f, key.y * settings.chunkSize);
+                    Mesh mesh = BuildChunkMesh(bucket, origin, boundsCenter, radius, settings.colorVariationSeed, out long bytes);
+                    Mesh savedMesh = SaveMeshAsset(mesh, output.MeshPath(key));
+                    meshes.Add(savedMesh);
+
+                    var chunkObject = new GameObject("Chunk_" + key.x + "_" + key.y);
+                    chunkObject.transform.SetParent(root.transform, false);
+                    chunkObject.transform.localPosition = origin;
+                    chunkObject.transform.localRotation = Quaternion.identity;
+                    chunkObject.transform.localScale = Vector3.one;
+
+                    MeshFilter filter = chunkObject.AddComponent<MeshFilter>();
+                    filter.sharedMesh = savedMesh;
+
+                    MeshRenderer renderer = chunkObject.AddComponent<MeshRenderer>();
+                    renderer.sharedMaterial = chunkMaterial;
+
+                    GameObjectUtility.SetStaticEditorFlags(chunkObject, StaticEditorFlags.OccludeeStatic);
+                    Undo.RegisterCreatedObjectUndo(chunkObject, UndoName);
+
+                    stats.trees += bucket.Count;
+                    stats.chunks++;
+                    stats.vertices += bucket.Count * VerticesPerTree;
+                    stats.triangles += bucket.Count * TrianglesPerTree;
+                    stats.meshBytes += bytes;
+                }
+
+                List<string> disabledSourceIds = UpdateSourceActivity(samples, settings.disableSourceTrees, ownedDisabled);
+                WriteManifest(output, root, chunkMaterial, meshes, disabledSourceIds);
+                AssetDatabase.SaveAssets();
+                mergedRoot = root;
+                return stats;
+            }
+            finally
+            {
+                Undo.CollapseUndoOperations(undoGroup);
+            }
+        }
+
+        static GameObject PrepareRoot(ChunkOutput output)
+        {
+            GameObject root = output.root;
             if (root == null)
             {
-                root = new GameObject(rootObjectName);
-                Undo.RegisterCreatedObjectUndo(root, "Merge Impostor Chunks");
-                if (scene.IsValid())
-                {
-                    SceneManager.MoveGameObjectToScene(root, scene);
-                }
+                root = new GameObject(output.RootObjectName);
+                SceneManager.MoveGameObjectToScene(root, output.scene);
+                Undo.RegisterCreatedObjectUndo(root, UndoName);
             }
             else
             {
-                Undo.RecordObject(root, "Merge Impostor Chunks");
-                ClearChildren(root);
+                if (root.transform.parent != null)
+                {
+                    Undo.SetTransformParent(root.transform, null, UndoName);
+                }
+
+                for (int index = root.transform.childCount - 1; index >= 0; index--)
+                {
+                    Undo.DestroyObjectImmediate(root.transform.GetChild(index).gameObject);
+                }
+
+                Undo.RecordObject(root, UndoName);
+                root.name = output.RootObjectName;
+                root.SetActive(true);
             }
 
-            root.SetActive(true);
-            root.transform.SetPositionAndRotation(Vector3.zero, Quaternion.identity);
+            Undo.RecordObject(root.transform, UndoName);
+            root.transform.localPosition = Vector3.zero;
+            root.transform.localRotation = Quaternion.identity;
+            root.transform.localScale = Vector3.one;
+            return root;
+        }
 
-            var stats = new ChunkMergeStats();
-
-            foreach (Vector2Int key in order)
-            {
-                List<TreeSample> bucket = groups[key];
-                var origin = new Vector3(key.x * settings.chunkSize, 0f, key.y * settings.chunkSize);
-                Mesh mesh = BuildChunkMesh(bucket, origin, boundsCenter, materialRadius, defaultRadius, settings.colorVariationSeed, out long bytes);
-
-                string assetPath = outputFolder + "/" + rootName + "_Chunk_" + key.x + "_" + key.y + ".asset";
-                Mesh savedMesh = SaveMeshAsset(mesh, assetPath);
-
-                var chunkObject = new GameObject("Chunk_" + key.x + "_" + key.y);
-                Undo.RegisterCreatedObjectUndo(chunkObject, "Merge Impostor Chunks");
-                chunkObject.transform.SetParent(root.transform, false);
-                chunkObject.transform.localPosition = origin;
-                chunkObject.transform.localRotation = Quaternion.identity;
-                chunkObject.transform.localScale = Vector3.one;
-
-                MeshFilter filter = chunkObject.AddComponent<MeshFilter>();
-                filter.sharedMesh = savedMesh;
-
-                MeshRenderer renderer = chunkObject.AddComponent<MeshRenderer>();
-                renderer.sharedMaterial = chunkMaterial;
-
-                GameObjectUtility.SetStaticEditorFlags(chunkObject, StaticEditorFlags.OccludeeStatic);
-
-                stats.trees += bucket.Count;
-                stats.chunks++;
-                stats.vertices += bucket.Count * VerticesPerTree;
-                stats.triangles += bucket.Count * TrianglesPerTree;
-                stats.meshBytes += bytes;
-            }
-
-            if (settings.disableSourceTrees)
+        static List<string> UpdateSourceActivity(List<TreeSample> samples, bool disableSources, HashSet<GameObject> ownedDisabled)
+        {
+            var disabledIds = new List<string>();
+            var keptDisabled = new HashSet<GameObject>();
+            if (disableSources)
             {
                 foreach (TreeSample sample in samples)
                 {
@@ -314,18 +654,64 @@ namespace ImpostorSystem.EditorTools
                         continue;
                     }
 
-                    Undo.RecordObject(sample.source, "Disable Merged Impostor Sources");
-                    sample.source.SetActive(false);
+                    if (sample.source.activeSelf)
+                    {
+                        Undo.RecordObject(sample.source, UndoName);
+                        sample.source.SetActive(false);
+                    }
+
+                    keptDisabled.Add(sample.source);
+                    disabledIds.Add(ObjectId(sample.source));
                 }
             }
 
-            EditorUtility.SetDirty(root);
-            AssetDatabase.SaveAssets();
-            mergedRoot = root;
-            return stats;
+            foreach (GameObject source in ownedDisabled)
+            {
+                if (!keptDisabled.Contains(source))
+                {
+                    Undo.RecordObject(source, UndoName);
+                    source.SetActive(true);
+                }
+            }
+
+            return disabledIds;
         }
 
-        static Mesh BuildChunkMesh(List<TreeSample> trees, Vector3 origin, Vector3 boundsCenter, float materialRadius, float defaultRadius, int colorSeed, out long bytes)
+        static void WriteManifest(ChunkOutput output, GameObject root, Material chunkMaterial, List<Mesh> meshes, List<string> disabledSourceIds)
+        {
+            // Meshes of chunks that no longer exist stay on disk for Undo and remain owned by this output.
+            var ownedMeshes = new List<Mesh>(meshes);
+            if (output.manifest != null)
+            {
+                foreach (Mesh previous in output.manifest.meshes)
+                {
+                    if (previous != null && !ownedMeshes.Contains(previous))
+                    {
+                        ownedMeshes.Add(previous);
+                    }
+                }
+            }
+
+            ImpostorChunkManifest manifest = output.manifest;
+            if (manifest == null)
+            {
+                manifest = ScriptableObject.CreateInstance<ImpostorChunkManifest>();
+                AssetDatabase.CreateAsset(manifest, output.ManifestPath);
+            }
+            else
+            {
+                Undo.RecordObject(manifest, UndoName);
+            }
+
+            manifest.sourceId = output.sourceId;
+            manifest.rootId = ObjectId(root);
+            manifest.material = chunkMaterial;
+            manifest.meshes = ownedMeshes;
+            manifest.disabledSourceIds = disabledSourceIds;
+            EditorUtility.SetDirty(manifest);
+        }
+
+        static Mesh BuildChunkMesh(List<TreeSample> trees, Vector3 origin, Vector3 boundsCenter, float radius, int colorSeed, out long bytes)
         {
             int vertexCount = trees.Count * VerticesPerTree;
             int triangleCount = trees.Count * TrianglesPerTree;
@@ -344,7 +730,6 @@ namespace ImpostorSystem.EditorTools
             {
                 TreeSample tree = trees[treeIndex];
                 Vector3 pivot = tree.worldPosition - origin;
-                float radius = materialRadius > 0f ? materialRadius : (tree.radius > 0f ? tree.radius : defaultRadius);
                 float scaledRadius = radius * tree.scale;
 
                 Quaternion yaw = Quaternion.Euler(0f, tree.yawRadians * Mathf.Rad2Deg, 0f);
@@ -400,117 +785,93 @@ namespace ImpostorSystem.EditorTools
 
         static Mesh SaveMeshAsset(Mesh mesh, string assetPath)
         {
-            string assetName = Path.GetFileNameWithoutExtension(assetPath);
-            Mesh existing = AssetDatabase.LoadAssetAtPath<Mesh>(assetPath);
+            mesh.name = Path.GetFileNameWithoutExtension(assetPath);
+            Mesh existing = AssetDatabase.LoadMainAssetAtPath(assetPath) as Mesh;
             if (existing == null)
             {
-                mesh.name = assetName;
                 AssetDatabase.CreateAsset(mesh, assetPath);
                 return mesh;
             }
 
+            Undo.RecordObject(existing, UndoName);
             EditorUtility.CopySerialized(mesh, existing);
-            existing.name = assetName;
+            UnityEngine.Object.DestroyImmediate(mesh);
             EditorUtility.SetDirty(existing);
             return existing;
         }
 
-        static GameObject FindExistingRoot(string objectName, Scene scene)
+        static Material EnsureChunkMaterial(Material baseMaterial, string path)
         {
-            if (!scene.IsValid() || !scene.isLoaded)
-            {
-                return null;
-            }
-
-            foreach (GameObject root in scene.GetRootGameObjects())
-            {
-                if (root.name == objectName)
-                {
-                    return root;
-                }
-            }
-
-            return null;
-        }
-
-        static void ClearChildren(GameObject root)
-        {
-            for (int index = root.transform.childCount - 1; index >= 0; index--)
-            {
-                Undo.DestroyObjectImmediate(root.transform.GetChild(index).gameObject);
-            }
-        }
-
-        static Material EnsureChunkMaterial(Material baseMaterial, string outputFolder, string rootName)
-        {
-            string path = outputFolder + "/" + rootName + "_Chunk.mat";
-            Material material = AssetDatabase.LoadAssetAtPath<Material>(path);
+            Material material = AssetDatabase.LoadMainAssetAtPath(path) as Material;
             if (material == null)
             {
-                material = new Material(baseMaterial) { name = rootName + "_Chunk" };
+                material = new Material(baseMaterial) { name = Path.GetFileNameWithoutExtension(path) };
                 AssetDatabase.CreateAsset(material, path);
             }
             else
             {
+                Undo.RecordObject(material, UndoName);
                 material.shader = baseMaterial.shader;
                 material.CopyPropertiesFromMaterial(baseMaterial);
             }
 
             material.SetFloat("_ChunkMode", 1f);
             material.SetFloat("_FixedSliceLevel", 0f);
-            material.EnableKeyword("_CHUNK_MODE");
+            material.EnableKeyword(ChunkKeyword);
             material.enableInstancing = true;
             EditorUtility.SetDirty(material);
             return material;
         }
 
-        static void CollectSceneTrees(Transform parent, List<TreeSample> samples)
+        static List<Transform> CollectSceneTreeRoots(Transform parent, HashSet<GameObject> ownedDisabled)
         {
+            var treeRoots = new List<Transform>();
             foreach (Transform child in parent)
             {
-                if (!child.gameObject.activeInHierarchy || !HasActiveRenderer(child))
+                if (!IsInput(child, ownedDisabled))
                 {
                     continue;
                 }
 
-                var markers = new List<Transform>();
-                CollectTreeRoots(child, markers);
-
-                if (markers.Count == 0)
+                int found = treeRoots.Count;
+                CollectTreeRoots(child, ownedDisabled, treeRoots);
+                if (treeRoots.Count == found)
                 {
-                    AddTreeSample(child, samples);
-                    continue;
-                }
-
-                foreach (Transform treeRoot in markers)
-                {
-                    AddTreeSample(treeRoot, samples);
+                    treeRoots.Add(child);
                 }
             }
+
+            return treeRoots;
         }
 
-        static void CollectTreeRoots(Transform scope, List<Transform> markers)
+        static void CollectTreeRoots(Transform scope, HashSet<GameObject> ownedDisabled, List<Transform> treeRoots)
         {
             if (scope.GetComponent<LODGroup>() != null || PrefabUtility.IsOutermostPrefabInstanceRoot(scope.gameObject))
             {
-                markers.Add(scope);
+                treeRoots.Add(scope);
                 return;
             }
 
             foreach (Transform child in scope)
             {
-                if (child.gameObject.activeInHierarchy && HasActiveRenderer(child))
+                if (IsInput(child, ownedDisabled))
                 {
-                    CollectTreeRoots(child, markers);
+                    CollectTreeRoots(child, ownedDisabled, treeRoots);
                 }
             }
         }
 
-        static bool HasActiveRenderer(Transform root)
+        // Activity is judged below the selected parent: trees this tool disabled stay inputs, and an inactive parent still regenerates.
+        static bool IsInput(Transform scope, HashSet<GameObject> ownedDisabled)
         {
-            foreach (Renderer renderer in root.GetComponentsInChildren<Renderer>(true))
+            if (!IsActiveInput(scope.gameObject, ownedDisabled))
             {
-                if (renderer.enabled && renderer.gameObject.activeInHierarchy)
+                return false;
+            }
+
+            foreach (Renderer renderer in scope.GetComponentsInChildren<Renderer>(true))
+            {
+                if (renderer.enabled && IsActiveBelow(renderer.transform, scope, ownedDisabled))
                 {
                     return true;
                 }
@@ -519,97 +880,123 @@ namespace ImpostorSystem.EditorTools
             return false;
         }
 
-        static void AddTreeSample(Transform treeRoot, List<TreeSample> samples)
+        static bool IsActiveBelow(Transform transform, Transform scope, HashSet<GameObject> ownedDisabled)
         {
-            float scale = UniformScale(treeRoot.lossyScale);
-            float worldRadius = 0f;
-            bool hasBounds = false;
-            Bounds combined = default;
-
-            foreach (Renderer renderer in treeRoot.GetComponentsInChildren<Renderer>(true))
+            for (Transform current = transform; current != scope; current = current.parent)
             {
-                if (!renderer.enabled || !renderer.gameObject.activeInHierarchy)
+                if (!IsActiveInput(current.gameObject, ownedDisabled))
                 {
-                    continue;
-                }
-
-                if (!hasBounds)
-                {
-                    combined = renderer.bounds;
-                    hasBounds = true;
-                }
-                else
-                {
-                    combined.Encapsulate(renderer.bounds);
+                    return false;
                 }
             }
 
-            if (hasBounds)
-            {
-                worldRadius = combined.extents.magnitude;
-            }
-
-            samples.Add(new TreeSample
-            {
-                worldPosition = treeRoot.position,
-                yawRadians = NormalizeRadians(treeRoot.eulerAngles.y * Mathf.Deg2Rad),
-                scale = scale,
-                radius = scale > 0f ? worldRadius / scale : worldRadius,
-                source = treeRoot.gameObject
-            });
+            return true;
         }
 
-        static void CollectTerrainTrees(Terrain terrain, int prototypeIndex, List<TreeSample> samples)
+        static bool IsActiveInput(GameObject gameObject, HashSet<GameObject> ownedDisabled)
+        {
+            return gameObject.activeSelf || ownedDisabled.Contains(gameObject);
+        }
+
+        static bool TryReduceTransform(Matrix4x4 localToWorld, out float yawRadians, out float scale, out string problem)
+        {
+            Vector3 right = localToWorld.GetColumn(0);
+            Vector3 up = localToWorld.GetColumn(1);
+            Vector3 forward = localToWorld.GetColumn(2);
+            scale = up.magnitude;
+            yawRadians = NormalizeRadians(Mathf.Atan2(forward.x, forward.z));
+            problem = null;
+
+            if (Vector3.Dot(Vector3.Cross(right, up), forward) <= 0f)
+            {
+                problem = "mirrored or zero scale";
+                return false;
+            }
+
+            float tolerance = TransformTolerance * Mathf.Max(right.magnitude, scale, forward.magnitude);
+            if (Mathf.Abs(right.magnitude - scale) > tolerance || Mathf.Abs(forward.magnitude - scale) > tolerance)
+            {
+                problem = string.Format(
+                    CultureInfo.InvariantCulture,
+                    "non-uniform scale ({0:0.###}, {1:0.###}, {2:0.###})",
+                    right.magnitude, scale, forward.magnitude);
+                return false;
+            }
+
+            float sin = Mathf.Sin(yawRadians);
+            float cos = Mathf.Cos(yawRadians);
+            if ((right - new Vector3(cos, 0f, -sin) * scale).magnitude > tolerance ||
+                (up - new Vector3(0f, scale, 0f)).magnitude > tolerance ||
+                (forward - new Vector3(sin, 0f, cos) * scale).magnitude > tolerance)
+            {
+                problem = "rotation outside the Y axis or skew from parent transforms";
+                return false;
+            }
+
+            return true;
+        }
+
+        static void CollectTerrainTrees(Terrain terrain, int prototypeIndex, List<TreeSample> samples, List<string> problems)
         {
             TerrainData data = terrain.terrainData;
             TreeInstance[] instances = data.treeInstances;
             Vector3 terrainPosition = terrain.transform.position;
 
-            foreach (TreeInstance instance in instances)
+            for (int index = 0; index < instances.Length; index++)
             {
+                TreeInstance instance = instances[index];
                 if (instance.prototypeIndex != prototypeIndex)
                 {
                     continue;
                 }
 
-                Vector3 worldPosition = terrainPosition + Vector3.Scale(instance.position, data.size);
+                float width = instance.widthScale;
+                float height = instance.heightScale;
+                if (!(width > 0f) || !(height > 0f) || Mathf.Abs(width - height) > TransformTolerance * Mathf.Max(width, height))
+                {
+                    problems.Add(string.Format(
+                        CultureInfo.InvariantCulture,
+                        "tree instance #{0}: width scale {1:0.###}, height scale {2:0.###}",
+                        index, width, height));
+                    continue;
+                }
+
                 samples.Add(new TreeSample
                 {
-                    worldPosition = worldPosition,
+                    worldPosition = terrainPosition + Vector3.Scale(instance.position, data.size),
                     yawRadians = NormalizeRadians(instance.rotation),
-                    scale = Mathf.Max(Mathf.Abs(instance.widthScale), Mathf.Abs(instance.heightScale)),
-                    radius = 0f,
+                    scale = height,
                     source = null
                 });
             }
         }
 
-        static float ResolvePrototypeRadius(TreePrototype prototype)
+        static string HierarchyPath(Transform transform)
         {
-            if (prototype == null || prototype.prefab == null)
+            var path = new StringBuilder(transform.name);
+            for (Transform current = transform.parent; current != null; current = current.parent)
             {
-                return 2f;
+                path.Insert(0, current.name + "/");
             }
 
-            string prefabPath = AssetDatabase.GetAssetPath(prototype.prefab);
-            GameObject prefab = string.IsNullOrEmpty(prefabPath) ? prototype.prefab : AssetDatabase.LoadAssetAtPath<GameObject>(prefabPath);
-            if (prefab == null)
-            {
-                return 2f;
-            }
-
-            float radius = 0f;
-            foreach (Renderer renderer in prefab.GetComponentsInChildren<Renderer>(true))
-            {
-                radius = Mathf.Max(radius, renderer.bounds.extents.magnitude);
-            }
-
-            return radius > 0f ? radius : 2f;
+            return path.ToString();
         }
 
-        static float UniformScale(Vector3 scale)
+        static string FormatProblems(List<string> problems)
         {
-            return Mathf.Max(Mathf.Abs(scale.x), Mathf.Abs(scale.y), Mathf.Abs(scale.z));
+            var text = new StringBuilder();
+            int listed = Mathf.Min(problems.Count, MaxListedProblems);
+            for (int index = 0; index < listed; index++)
+            {
+                text.Append("\n  - ").Append(problems[index]);
+            }
+
+            if (problems.Count > listed)
+            {
+                text.Append("\n  - ... and ").Append(problems.Count - listed).Append(" more");
+            }
+
+            return text.ToString();
         }
 
         static Vector2Int ChunkGridKey(Vector3 position, float chunkSize)
@@ -668,7 +1055,6 @@ namespace ImpostorSystem.EditorTools
                 return false;
             }
 
-            ImpostorChunkMerger.EnsureFolder(outputFolder);
             return true;
         }
 

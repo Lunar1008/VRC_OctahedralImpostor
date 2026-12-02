@@ -1,8 +1,11 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using UnityEditor;
+using UnityEditorInternal;
 using UnityEngine;
+using UnityEngine.Experimental.Rendering;
 using UnityEngine.Rendering;
 using Object = UnityEngine.Object;
 
@@ -38,11 +41,190 @@ namespace ImpostorSystem.Editor
             public Matrix4x4 matrix;
         }
 
+        private sealed class OutputPaths
+        {
+            public readonly string folder;
+            public readonly string albedo;
+            public readonly string normal;
+            public readonly string mask;
+            public readonly string lut;
+            public readonly string material;
+
+            // File names are fixed so renaming the source prefab keeps reusing the same assets (and their GUIDs).
+            public OutputPaths(string folder, bool hasMask)
+            {
+                this.folder = folder;
+                albedo = folder + "/AlbedoAlpha.png";
+                normal = folder + "/NormalDepthAO.png";
+                mask = hasMask ? folder + "/Mask.png" : string.Empty;
+                lut = folder + "/SliceBoundsLUT.png";
+                material = folder + "/Impostor.mat";
+            }
+
+            public IEnumerable<string> Files()
+            {
+                yield return albedo;
+                yield return normal;
+                if (!string.IsNullOrEmpty(mask))
+                    yield return mask;
+                yield return lut;
+                yield return material;
+            }
+        }
+
+        // Records the pre-bake state of every output it touches so a failed commit can put the previous bake back.
+        private sealed class OutputTransaction : IDisposable
+        {
+            private sealed class FileBackup
+            {
+                public string assetPath;
+                public byte[] content;
+                public byte[] meta;
+                public Material model;
+                public Action<string> verifyRestored;
+            }
+
+            private readonly List<FileBackup> backups = new List<FileBackup>();
+            private string createdFolder;
+
+            public void EnsureFolder(string folder)
+            {
+                string[] parts = folder.Split('/');
+                string current = parts[0];
+                for (int i = 1; i < parts.Length && createdFolder == null; i++)
+                {
+                    current += "/" + parts[i];
+                    if (!AssetDatabase.IsValidFolder(current))
+                        createdFolder = current;
+                }
+
+                ImpostorMeshGenerator.EnsureAssetFolder(folder);
+            }
+
+            public void WriteFile(string assetPath, byte[] content, Action<string> verifyRestored = null)
+            {
+                Backup(assetPath).verifyRestored = verifyRestored;
+                File.WriteAllBytes(Path.GetFullPath(assetPath), content);
+                AssetDatabase.ImportAsset(assetPath, ImportAssetOptions.ForceUpdate);
+            }
+
+            public void CreateAsset(Object asset, string assetPath)
+            {
+                Backup(assetPath);
+                AssetDatabase.CreateAsset(asset, assetPath);
+            }
+
+            public void TrackMaterial(string assetPath, Material material)
+            {
+                Backup(assetPath).model = new Material(material) { hideFlags = HideFlags.HideAndDontSave };
+            }
+
+            public void Dispose()
+            {
+                for (int i = 0; i < backups.Count; i++)
+                {
+                    if (backups[i].model != null)
+                        Object.DestroyImmediate(backups[i].model);
+                }
+            }
+
+            private FileBackup Backup(string assetPath)
+            {
+                string fullPath = Path.GetFullPath(assetPath);
+                var backup = new FileBackup { assetPath = assetPath };
+                if (File.Exists(fullPath))
+                {
+                    backup.content = File.ReadAllBytes(fullPath);
+                    string metaPath = fullPath + ".meta";
+                    backup.meta = File.Exists(metaPath) ? File.ReadAllBytes(metaPath) : null;
+                }
+
+                backups.Add(backup);
+                return backup;
+            }
+
+            public string Rollback()
+            {
+                var errors = new List<string>();
+                for (int i = backups.Count - 1; i >= 0; i--)
+                {
+                    try
+                    {
+                        Restore(backups[i]);
+                    }
+                    catch (Exception exception)
+                    {
+                        errors.Add(backups[i].assetPath + " could not be restored: " + exception.Message);
+                    }
+                }
+
+                if (createdFolder != null && AssetDatabase.IsValidFolder(createdFolder) && !AssetDatabase.DeleteAsset(createdFolder))
+                    errors.Add(createdFolder + ": could not delete the created folder");
+
+                return errors.Count == 0 ? null : string.Join("; ", errors);
+            }
+
+            private static void Restore(FileBackup backup)
+            {
+                string fullPath = Path.GetFullPath(backup.assetPath);
+                if (backup.content == null)
+                {
+                    if (!AssetDatabase.DeleteAsset(backup.assetPath))
+                    {
+                        if (File.Exists(fullPath))
+                            File.Delete(fullPath);
+                        if (File.Exists(fullPath + ".meta"))
+                            File.Delete(fullPath + ".meta");
+                    }
+
+                    return;
+                }
+
+                bool contentRestored = RestoreBytes(fullPath, backup.content);
+                bool metaRestored = backup.meta != null && RestoreBytes(fullPath + ".meta", backup.meta);
+                if (contentRestored || metaRestored)
+                    AssetDatabase.ImportAsset(backup.assetPath, ImportAssetOptions.ForceUpdate);
+
+                if (backup.model != null)
+                    RestoreModel(backup.assetPath, backup.model);
+                backup.verifyRestored?.Invoke(backup.assetPath);
+            }
+
+            // After a failed save Unity may have reloaded the asset from disk or kept the edited object; either way the
+            // loaded material must end up equal to the pre-bake model with nothing pending to save.
+            private static void RestoreModel(string assetPath, Material model)
+            {
+                Material current = AssetDatabase.LoadAssetAtPath<Material>(assetPath);
+                if (current == null)
+                    throw new InvalidOperationException("the material could not be reloaded.");
+
+                if (current.shader != model.shader)
+                    current.shader = model.shader;
+                current.CopyPropertiesFromMaterial(model);
+                EditorUtility.ClearDirty(current);
+                VerifySavedMaterial(assetPath, model);
+            }
+
+            // A write that failed before touching the file (e.g. read-only) must not be "restored" by another failing write.
+            private static bool RestoreBytes(string fullPath, byte[] content)
+            {
+                if (File.Exists(fullPath) && File.ReadAllBytes(fullPath).SequenceEqual(content))
+                    return false;
+
+                File.WriteAllBytes(fullPath, content);
+                return true;
+            }
+        }
+
         public static BakeResult Bake(GameObject prefab, BakeSettings settings)
         {
             if (prefab == null)
                 return BakeResult.Failure("No prefab assigned.");
 
+            if (!AssetDatabase.IsMainAsset(prefab))
+                return BakeResult.Failure(prefab.name + " is not a prefab or model asset. Bake outputs are identified by the source asset GUID.");
+
+            string sourceGuid = AssetDatabase.AssetPathToGUID(AssetDatabase.GetAssetPath(prefab));
             settings = settings.Clamped();
 
             Shader captureShader = Shader.Find(CaptureShaderName);
@@ -55,7 +237,10 @@ namespace ImpostorSystem.Editor
 
             DateTime started = DateTime.UtcNow;
             string prefabName = prefab.name;
-            string outputFolder = ImpostorMeshGenerator.EnsureAssetFolder(settings.outputFolder);
+            var paths = new OutputPaths(settings.outputFolder + "/" + sourceGuid, settings.bakeMaskAtlas);
+            string blockedOutput = FindBlockedOutput(paths);
+            if (blockedOutput != null)
+                return BakeResult.Failure(blockedOutput);
 
             GameObject tempRoot = null;
             GameObject instance = null;
@@ -100,54 +285,41 @@ namespace ImpostorSystem.Editor
                 bool[] coverage = BuildCoverage(albedoPixels);
                 EditorUtility.DisplayProgressBar("Octahedral Impostor", "Dilating albedo", 0.25f);
                 DilateAtlas(albedoPixels, coverage, atlasSize, grid, tileSize, DilationPasses, false);
-
-                string albedoPath = SavePng(outputFolder, prefabName + "_AlbedoAlpha.png", albedoPixels, atlasSize, false);
-                ConfigureAlbedoImporter(albedoPath, settings);
+                byte[] albedoPng = EncodePng(albedoPixels, atlasSize, false);
 
                 EditorUtility.DisplayProgressBar("Octahedral Impostor", "Capturing normal / depth / AO", 0.4f);
                 Color32[] normalPixels = RenderViews(bindings, settings, 1, RenderTextureReadWrite.Linear, atlasSize, tileSize, viewCount, worldCenter, radius);
                 DilateAtlas(normalPixels, coverage, atlasSize, grid, tileSize, DilationPasses, true);
-                string normalPath = SavePng(outputFolder, prefabName + "_NormalDepthAO.png", normalPixels, atlasSize, true);
-                ConfigureLinearImporter(normalPath, settings);
+                byte[] normalPng = EncodePng(normalPixels, atlasSize, true);
 
-                string maskPath = string.Empty;
+                byte[] maskPng = null;
                 if (settings.bakeMaskAtlas)
                 {
                     EditorUtility.DisplayProgressBar("Octahedral Impostor", "Capturing mask", 0.55f);
                     Color32[] maskPixels = RenderViews(bindings, settings, 2, RenderTextureReadWrite.Linear, atlasSize, tileSize, viewCount, worldCenter, radius);
                     DilateAtlas(maskPixels, coverage, atlasSize, grid, tileSize, DilationPasses, true);
-                    maskPath = SavePng(outputFolder, prefabName + "_Mask.png", maskPixels, atlasSize, true);
-                    ConfigureLinearImporter(maskPath, settings);
+                    maskPng = EncodePng(maskPixels, atlasSize, true);
                 }
 
                 EditorUtility.DisplayProgressBar("Octahedral Impostor", "Building slice bounds", 0.7f);
                 BakeStats stats = ComputeSliceStats(albedoPixels, grid, tileSize, atlasSize, settings.boundsPaddingPixels, out Color32[] lutEntries);
                 int lutWidth = viewCount;
-                string lutPath = SavePng(outputFolder, prefabName + "_SliceBoundsLUT.png", lutEntries, lutWidth, true);
-                ConfigureLutImporter(lutPath, lutWidth);
+                byte[] lutPng = EncodePng(lutEntries, lutWidth, true);
 
-                AssetDatabase.SaveAssets();
-                AssetDatabase.Refresh();
-
-                EditorUtility.DisplayProgressBar("Octahedral Impostor", "Creating material", 0.85f);
-                var albedo = AssetDatabase.LoadAssetAtPath<Texture2D>(albedoPath);
-                var normal = AssetDatabase.LoadAssetAtPath<Texture2D>(normalPath);
-                var mask = string.IsNullOrEmpty(maskPath) ? null : AssetDatabase.LoadAssetAtPath<Texture2D>(maskPath);
-                var lut = AssetDatabase.LoadAssetAtPath<Texture2D>(lutPath);
-
-                string materialPath = CreateMaterial(outputShader, outputFolder, prefabName, settings, boundsCenter, radius, albedo, normal, mask, lut);
-                AssetDatabase.SaveAssets();
+                EditorUtility.DisplayProgressBar("Octahedral Impostor", "Writing assets", 0.85f);
+                CommitOutputs(paths, outputShader, settings, boundsCenter, radius, albedoPng, normalPng, maskPng, lutPng, lutWidth);
 
                 var result = new BakeResult
                 {
                     success = true,
                     message = "Baked " + prefabName + " (" + grid + "x" + grid + " views, " + atlasSize + "px atlas, radius " + radius.ToString("F3") + ").",
                     prefabName = prefabName,
-                    albedoAlphaPath = albedoPath,
-                    normalDepthAoPath = normalPath,
-                    maskPath = maskPath,
-                    sliceBoundsLutPath = lutPath,
-                    materialPath = materialPath,
+                    sourceGuid = sourceGuid,
+                    albedoAlphaPath = paths.albedo,
+                    normalDepthAoPath = paths.normal,
+                    maskPath = paths.mask,
+                    sliceBoundsLutPath = paths.lut,
+                    materialPath = paths.material,
                     gridSize = grid,
                     lowerHemisphereAngle = settings.EffectiveLowerHemisphereAngle,
                     atlasSize = atlasSize,
@@ -408,11 +580,17 @@ namespace ImpostorSystem.Editor
                 hideFlags = HideFlags.HideAndDontSave,
             };
 
-            Texture mainTexture = null;
-            if (source.HasProperty("_MainTex"))
-                mainTexture = source.GetTexture("_MainTex");
-            if (mainTexture == null && source.HasProperty("_BaseMap"))
-                mainTexture = source.GetTexture("_BaseMap");
+            string mainProperty = null;
+            if (source.HasProperty("_MainTex") && source.GetTexture("_MainTex") != null)
+                mainProperty = "_MainTex";
+            else if (source.HasProperty("_BaseMap") && source.GetTexture("_BaseMap") != null)
+                mainProperty = "_BaseMap";
+
+            string bumpProperty = null;
+            if (source.HasProperty("_BumpMap"))
+                bumpProperty = "_BumpMap";
+            else if (source.HasProperty("_NormalMap"))
+                bumpProperty = "_NormalMap";
 
             Color color = Color.white;
             if (source.HasProperty("_Color"))
@@ -428,12 +606,6 @@ namespace ImpostorSystem.Editor
             else if (source.HasProperty("_Glossiness"))
                 smoothness = source.GetFloat("_Glossiness");
 
-            Texture bumpTexture = null;
-            if (source.HasProperty("_BumpMap"))
-                bumpTexture = source.GetTexture("_BumpMap");
-            else if (source.HasProperty("_NormalMap"))
-                bumpTexture = source.GetTexture("_NormalMap");
-
             float bumpScale = source.HasProperty("_BumpScale") ? source.GetFloat("_BumpScale") : 1f;
 
             float translucency = 0f;
@@ -442,11 +614,13 @@ namespace ImpostorSystem.Editor
             else if (source.HasProperty("_Thickness"))
                 translucency = source.GetFloat("_Thickness");
 
-            material.SetTexture("_MainTex", mainTexture);
+            if (mainProperty != null)
+                CopyTextureWithTransform(source, mainProperty, material, "_MainTex");
             material.SetColor("_Color", color);
             material.SetFloat("_Cutoff", cutoff);
             material.SetFloat("_Smoothness", smoothness);
-            material.SetTexture("_BumpMap", bumpTexture);
+            if (bumpProperty != null)
+                CopyTextureWithTransform(source, bumpProperty, material, "_BumpMap");
             material.SetFloat("_BumpScale", bumpScale);
             material.SetFloat("_Translucency", translucency);
             material.SetFloat("_SphericalNormalBlend", settings.sphericalNormalBlend);
@@ -455,6 +629,13 @@ namespace ImpostorSystem.Editor
             material.SetFloat("_ImpostorRadius", radius);
             material.SetMatrix("_ImpostorRootInvMatrix", rootInverse);
             return material;
+        }
+
+        private static void CopyTextureWithTransform(Material source, string sourceProperty, Material target, string targetProperty)
+        {
+            target.SetTexture(targetProperty, source.GetTexture(sourceProperty));
+            target.SetTextureScale(targetProperty, source.GetTextureScale(sourceProperty));
+            target.SetTextureOffset(targetProperty, source.GetTextureOffset(sourceProperty));
         }
 
         private static Color32[] RenderViews(
@@ -469,28 +650,32 @@ namespace ImpostorSystem.Editor
             float radius)
         {
             int grid = settings.GridCount;
-            var colorTarget = new RenderTexture(atlasSize, atlasSize, 0, RenderTextureFormat.ARGB32, colorSpace)
-            {
-                name = "ImpostorCapture_Color",
-                hideFlags = HideFlags.HideAndDontSave,
-                filterMode = FilterMode.Point,
-                wrapMode = TextureWrapMode.Clamp,
-                useMipMap = false,
-                autoGenerateMips = false,
-            };
-            colorTarget.Create();
-
-            var depthTarget = new RenderTexture(atlasSize, atlasSize, 24, RenderTextureFormat.Depth)
-            {
-                name = "ImpostorCapture_Depth",
-                hideFlags = HideFlags.HideAndDontSave,
-            };
-            depthTarget.Create();
-
+            RenderTexture colorTarget = null;
+            RenderTexture depthTarget = null;
             Texture2D readback = null;
             RenderTexture previousActive = RenderTexture.active;
             try
             {
+                colorTarget = new RenderTexture(atlasSize, atlasSize, 0, RenderTextureFormat.ARGB32, colorSpace)
+                {
+                    name = "ImpostorCapture_Color",
+                    hideFlags = HideFlags.HideAndDontSave,
+                    filterMode = FilterMode.Point,
+                    wrapMode = TextureWrapMode.Clamp,
+                    useMipMap = false,
+                    autoGenerateMips = false,
+                };
+                if (!colorTarget.Create())
+                    throw new InvalidOperationException("Could not create the " + atlasSize + "px capture color target.");
+
+                depthTarget = new RenderTexture(atlasSize, atlasSize, 24, RenderTextureFormat.Depth)
+                {
+                    name = "ImpostorCapture_Depth",
+                    hideFlags = HideFlags.HideAndDontSave,
+                };
+                if (!depthTarget.Create())
+                    throw new InvalidOperationException("Could not create the " + atlasSize + "px capture depth target.");
+
                 var clearCommand = new CommandBuffer { name = "ImpostorCaptureClear" };
                 try
                 {
@@ -557,11 +742,18 @@ namespace ImpostorSystem.Editor
                 RenderTexture.active = previousActive;
                 if (readback != null)
                     Object.DestroyImmediate(readback);
-                colorTarget.Release();
-                Object.DestroyImmediate(colorTarget);
-                depthTarget.Release();
-                Object.DestroyImmediate(depthTarget);
+                DestroyRenderTexture(colorTarget);
+                DestroyRenderTexture(depthTarget);
             }
+        }
+
+        private static void DestroyRenderTexture(RenderTexture texture)
+        {
+            if (texture == null)
+                return;
+
+            texture.Release();
+            Object.DestroyImmediate(texture);
         }
 
         private static bool[] BuildCoverage(Color32[] pixels)
@@ -858,35 +1050,249 @@ namespace ImpostorSystem.Editor
                 (byte)Mathf.Clamp(Mathf.CeilToInt(vMax * 255f), 0, 255));
         }
 
-        private static string SavePng(string folder, string fileName, Color32[] pixels, int width, bool linear)
+        private static byte[] EncodePng(Color32[] pixels, int width, bool linear)
         {
-            string assetPath = folder + "/" + fileName;
-            if (!BakeSettings.IsValidOutputFolder(assetPath))
-                throw new ArgumentException("Generated textures must be inside Assets without '..'.", nameof(fileName));
-
             int height = pixels.Length / Mathf.Max(1, width);
             var texture = new Texture2D(width, height, TextureFormat.RGBA32, false, linear);
             try
             {
                 texture.SetPixels32(pixels);
                 texture.Apply(false);
-                byte[] png = texture.EncodeToPNG();
-                File.WriteAllBytes(Path.GetFullPath(assetPath), png);
+                return texture.EncodeToPNG();
             }
             finally
             {
                 Object.DestroyImmediate(texture);
             }
+        }
 
-            AssetDatabase.ImportAsset(assetPath, ImportAssetOptions.ForceUpdate);
-            return assetPath;
+        private static string FindBlockedOutput(OutputPaths paths)
+        {
+            if (File.Exists(Path.GetFullPath(paths.material)))
+            {
+                Type occupant = AssetDatabase.GetMainAssetTypeAtPath(paths.material);
+                if (occupant != typeof(Material))
+                {
+                    return paths.material + " is occupied by " + (occupant != null ? "a " + occupant.Name : "an unimported") +
+                           " asset, not a material. Move it before baking.";
+                }
+            }
+
+            foreach (string assetPath in paths.Files())
+            {
+                string fullPath = Path.GetFullPath(assetPath);
+                string[] files = { fullPath, fullPath + ".meta" };
+                for (int i = 0; i < files.Length; i++)
+                {
+                    if (!File.Exists(files[i]))
+                        continue;
+
+                    // Unity keeps share-friendly read handles on saved assets, so only read-only files and handles that
+                    // deny writing count as blocked.
+                    try
+                    {
+                        using (File.Open(files[i], FileMode.Open, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete))
+                        {
+                        }
+                    }
+                    catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException)
+                    {
+                        return assetPath + (i == 0 ? "" : ".meta") + " is read-only or locked (" + exception.Message +
+                               "). Make it writable before baking; no outputs were changed.";
+                    }
+                }
+            }
+
+            return null;
+        }
+
+        private static void CommitOutputs(
+            OutputPaths paths,
+            Shader outputShader,
+            BakeSettings settings,
+            Vector3 boundsCenter,
+            float radius,
+            byte[] albedoPng,
+            byte[] normalPng,
+            byte[] maskPng,
+            byte[] lutPng,
+            int lutWidth)
+        {
+            var transaction = new OutputTransaction();
+            try
+            {
+                transaction.EnsureFolder(paths.folder);
+                ValidateStagedLut(paths, lutPng, lutWidth);
+
+                transaction.WriteFile(paths.albedo, albedoPng);
+                ConfigureAlbedoImporter(paths.albedo, settings);
+                Texture2D albedo = LoadImportedTexture(paths.albedo);
+
+                transaction.WriteFile(paths.normal, normalPng);
+                ConfigureLinearImporter(paths.normal, settings);
+                Texture2D normal = LoadImportedTexture(paths.normal);
+
+                Texture2D mask = null;
+                if (maskPng != null)
+                {
+                    transaction.WriteFile(paths.mask, maskPng);
+                    ConfigureLinearImporter(paths.mask, settings);
+                    mask = LoadImportedTexture(paths.mask);
+                }
+
+                transaction.WriteFile(paths.lut, lutPng, VerifyRestoredLut);
+                ConfigureLutImporter(paths.lut, lutWidth);
+                Texture2D lut = LoadImportedTexture(paths.lut);
+                ValidateLutImport(lut, lutWidth);
+
+                WriteMaterial(transaction, outputShader, paths.material, settings, boundsCenter, radius, albedo, normal, mask, lut);
+            }
+            catch (Exception exception)
+            {
+                string rollbackError = transaction.Rollback();
+                if (rollbackError == null)
+                    throw;
+
+                throw new InvalidOperationException(exception.Message + " Restoring the previous outputs also failed: " + rollbackError, exception);
+            }
+            finally
+            {
+                transaction.Dispose();
+            }
+        }
+
+        // Import rules that would break the new LUT are caught here, before any existing output is rewritten (and so
+        // re-imported under those rules). The staged copy keeps the output file name and folder for rules keyed on them.
+        private static void ValidateStagedLut(OutputPaths paths, byte[] lutPng, int lutWidth)
+        {
+            string stagingFolder = AssetDatabase.GUIDToAssetPath(AssetDatabase.CreateFolder(paths.folder, "LutStaging_" + Guid.NewGuid().ToString("N")));
+            if (string.IsNullOrEmpty(stagingFolder))
+                throw new IOException("Could not create a LUT staging folder in " + paths.folder + ".");
+
+            try
+            {
+                string stagedPath = stagingFolder + "/" + Path.GetFileName(paths.lut);
+                File.WriteAllBytes(Path.GetFullPath(stagedPath), lutPng);
+                AssetDatabase.ImportAsset(stagedPath, ImportAssetOptions.ForceUpdate);
+                ConfigureLutImporter(stagedPath, lutWidth);
+                ValidateLutImport(LoadImportedTexture(stagedPath), lutWidth);
+            }
+            finally
+            {
+                if (!AssetDatabase.DeleteAsset(stagingFolder))
+                    Debug.LogWarning("[OctahedralImpostorBaker] Could not delete the LUT staging folder " + stagingFolder + ".");
+            }
+        }
+
+        private static void VerifyRestoredLut(string assetPath)
+        {
+            var source = new Texture2D(1, 1);
+            try
+            {
+                if (!source.LoadImage(File.ReadAllBytes(Path.GetFullPath(assetPath))))
+                    throw new InvalidOperationException("the restored file is not a readable PNG.");
+                ValidateLutImport(LoadImportedTexture(assetPath), source.width);
+            }
+            catch (InvalidOperationException exception)
+            {
+                throw new InvalidOperationException(
+                    "the previous LUT file and import settings were written back, but the import pipeline (e.g. an AssetPostprocessor for this path) re-imports it unusable: " + exception.Message,
+                    exception);
+            }
+            finally
+            {
+                Object.DestroyImmediate(source);
+            }
+        }
+
+        private static readonly string[] BakedTextureProperties = { "_AlbedoAlphaAtlas", "_NormalDepthAOAtlas", "_SliceBoundsLUT", "_MaskAtlas" };
+        private static readonly string[] BakedFloatProperties = { "_UseMaskAtlas", "_GridSize", "_LowerHemisphereAngle", "_ImpostorRadius", "_AlphaCutoff", "_SphericalNormalBlend", "_Cutoff" };
+        private static readonly string[] BakedVectorProperties = { "_BoundsCenter", "_ImpostorBoundsCenter" };
+
+        // Unity reports a failed material save only through the console, so the file on disk is read back and
+        // compared with the intended state.
+        private static void VerifySavedMaterial(string assetPath, Material expected)
+        {
+            Object[] onDisk = InternalEditorUtility.LoadSerializedFileAndForget(assetPath);
+            try
+            {
+                Material saved = onDisk.OfType<Material>().FirstOrDefault();
+                if (saved == null || !HasSameBakedState(saved, expected))
+                    throw new IOException("Unity did not write the baked state to " + assetPath + "; check the console for the save error.");
+            }
+            finally
+            {
+                for (int i = 0; i < onDisk.Length; i++)
+                    Object.DestroyImmediate(onDisk[i]);
+            }
+        }
+
+        private static bool HasSameBakedState(Material a, Material b)
+        {
+            if (a.shader != b.shader || a.IsKeywordEnabled("_USE_MASK_ATLAS") != b.IsKeywordEnabled("_USE_MASK_ATLAS"))
+                return false;
+
+            foreach (string property in BakedTextureProperties)
+            {
+                Texture textureA = a.GetTexture(property);
+                Texture textureB = b.GetTexture(property);
+                string pathA = textureA != null ? AssetDatabase.GetAssetPath(textureA) : string.Empty;
+                string pathB = textureB != null ? AssetDatabase.GetAssetPath(textureB) : string.Empty;
+                if (pathA != pathB)
+                    return false;
+            }
+
+            foreach (string property in BakedFloatProperties)
+            {
+                if (!Mathf.Approximately(a.GetFloat(property), b.GetFloat(property)))
+                    return false;
+            }
+
+            foreach (string property in BakedVectorProperties)
+            {
+                if (a.GetVector(property) != b.GetVector(property))
+                    return false;
+            }
+
+            return true;
+        }
+
+        private static Texture2D LoadImportedTexture(string assetPath)
+        {
+            var texture = AssetDatabase.LoadAssetAtPath<Texture2D>(assetPath);
+            if (texture == null)
+                throw new InvalidOperationException(assetPath + " did not import as a texture.");
+            return texture;
+        }
+
+        private static TextureImporter GetTextureImporter(string assetPath)
+        {
+            var importer = AssetImporter.GetAtPath(assetPath) as TextureImporter;
+            if (importer == null)
+                throw new InvalidOperationException("No texture importer found for " + assetPath + ".");
+            return importer;
+        }
+
+        // The shader decodes slice bounds from exact LUT texels; any compression, mip, filtering or sRGB conversion corrupts them.
+        private static void ValidateLutImport(Texture2D lut, int lutWidth)
+        {
+            if (lut.width == lutWidth &&
+                lut.height == LutHeight &&
+                lut.mipmapCount == 1 &&
+                lut.filterMode == FilterMode.Point &&
+                lut.graphicsFormat == GraphicsFormat.R8G8B8A8_UNorm)
+            {
+                return;
+            }
+
+            throw new InvalidOperationException(string.Format(
+                "Slice bounds LUT imported as {0}x{1} {2} with {3} mip level(s) and {4} filtering; the impostor shader needs {5}x{6} R8G8B8A8_UNorm with 1 mip level and Point filtering.",
+                lut.width, lut.height, lut.graphicsFormat, lut.mipmapCount, lut.filterMode, lutWidth, LutHeight));
         }
 
         private static void ConfigureAlbedoImporter(string assetPath, BakeSettings settings)
         {
-            var importer = AssetImporter.GetAtPath(assetPath) as TextureImporter;
-            if (importer == null)
-                return;
+            TextureImporter importer = GetTextureImporter(assetPath);
 
             importer.textureType = TextureImporterType.Default;
             importer.sRGBTexture = true;
@@ -906,9 +1312,7 @@ namespace ImpostorSystem.Editor
 
         private static void ConfigureLinearImporter(string assetPath, BakeSettings settings)
         {
-            var importer = AssetImporter.GetAtPath(assetPath) as TextureImporter;
-            if (importer == null)
-                return;
+            TextureImporter importer = GetTextureImporter(assetPath);
 
             importer.textureType = TextureImporterType.Default;
             importer.sRGBTexture = false;
@@ -926,10 +1330,7 @@ namespace ImpostorSystem.Editor
 
         private static void ConfigureLutImporter(string assetPath, int lutWidth)
         {
-            var importer = AssetImporter.GetAtPath(assetPath) as TextureImporter;
-            if (importer == null)
-                return;
-
+            TextureImporter importer = GetTextureImporter(assetPath);
             importer.textureType = TextureImporterType.Default;
             importer.sRGBTexture = false;
             importer.alphaSource = TextureImporterAlphaSource.FromInput;
@@ -940,6 +1341,19 @@ namespace ImpostorSystem.Editor
             importer.npotScale = TextureImporterNPOTScale.None;
             importer.textureCompression = TextureImporterCompression.Uncompressed;
             importer.maxTextureSize = Mathf.NextPowerOfTwo(Mathf.Max(lutWidth, 512));
+
+            // Overrides left by presets or earlier imports would otherwise compress the LUT on these build targets.
+            string[] platforms = { "Standalone", "Android" };
+            for (int i = 0; i < platforms.Length; i++)
+            {
+                TextureImporterPlatformSettings platform = importer.GetPlatformTextureSettings(platforms[i]);
+                platform.overridden = true;
+                platform.maxTextureSize = importer.maxTextureSize;
+                platform.format = TextureImporterFormat.RGBA32;
+                platform.textureCompression = TextureImporterCompression.Uncompressed;
+                importer.SetPlatformTextureSettings(platform);
+            }
+
             importer.SaveAndReimport();
         }
 
@@ -966,10 +1380,12 @@ namespace ImpostorSystem.Editor
             importer.SetPlatformTextureSettings(standalone);
         }
 
-        private static string CreateMaterial(
+        // A re-bake updates the existing material in place so its GUID (and every reference to it) and user-tuned
+        // properties survive; only the properties derived from the bake are rewritten.
+        private static void WriteMaterial(
+            OutputTransaction transaction,
             Shader outputShader,
-            string outputFolder,
-            string prefabName,
+            string materialPath,
             BakeSettings settings,
             Vector3 boundsCenter,
             float radius,
@@ -978,59 +1394,91 @@ namespace ImpostorSystem.Editor
             Texture2D mask,
             Texture2D sliceLut)
         {
-            string materialPath = outputFolder + "/" + prefabName + "_Impostor.mat";
-            Material material = new Material(outputShader)
-            {
-                name = prefabName + "_Impostor",
-                enableInstancing = true,
-            };
-
+            Material expected = null;
+            Material material = AssetDatabase.LoadAssetAtPath<Material>(materialPath);
             try
             {
-                material.SetTexture("_AlbedoAlphaAtlas", albedo);
-                material.SetTexture("_NormalDepthAOAtlas", normalDepthAo);
-                material.SetTexture("_SliceBoundsLUT", sliceLut);
-
-                if (mask != null)
+                if (material != null)
                 {
-                    material.SetTexture("_MaskAtlas", mask);
-                    material.SetFloat("_UseMaskAtlas", 1f);
-                    material.EnableKeyword("_USE_MASK_ATLAS");
+                    transaction.TrackMaterial(materialPath, material);
+                    if (material.shader != outputShader)
+                        material.shader = outputShader;
+
+                    // _Cutoff is user-tunable; it only follows the bake setting while it still matches the previous bake's value.
+                    if (Mathf.Approximately(material.GetFloat("_Cutoff"), material.GetFloat("_AlphaCutoff")))
+                        material.SetFloat("_Cutoff", settings.alphaCutoff);
+
+                    ApplyBakedProperties(material, settings, boundsCenter, radius, albedo, normalDepthAo, mask, sliceLut);
+                    expected = new Material(material) { hideFlags = HideFlags.HideAndDontSave };
+                    EditorUtility.SetDirty(material);
+                    AssetDatabase.SaveAssetIfDirty(material);
                 }
                 else
                 {
-                    material.SetFloat("_UseMaskAtlas", 0f);
-                    material.DisableKeyword("_USE_MASK_ATLAS");
+                    material = new Material(outputShader)
+                    {
+                        name = Path.GetFileNameWithoutExtension(materialPath),
+                        enableInstancing = true,
+                    };
+
+                    material.SetFloat("_Cutoff", settings.alphaCutoff);
+                    material.SetFloat("_ChunkMode", 0f);
+                    material.DisableKeyword("_CHUNK_MODE");
+                    material.SetFloat("_UseLightVolumes", 1f);
+                    material.EnableKeyword("_USE_LIGHT_VOLUMES");
+                    ApplyBakedProperties(material, settings, boundsCenter, radius, albedo, normalDepthAo, mask, sliceLut);
+                    expected = new Material(material) { hideFlags = HideFlags.HideAndDontSave };
+                    transaction.CreateAsset(material, materialPath);
                 }
 
-                material.SetFloat("_ChunkMode", 0f);
-                material.DisableKeyword("_CHUNK_MODE");
-                material.SetFloat("_UseLightVolumes", 1f);
-                material.EnableKeyword("_USE_LIGHT_VOLUMES");
-
-                material.SetFloat("_GridSize", settings.gridSize);
-                material.SetFloat("_LowerHemisphereAngle", settings.EffectiveLowerHemisphereAngle);
-                material.SetFloat("_ImpostorRadius", radius);
-                material.SetVector("_BoundsCenter", boundsCenter);
-                material.SetVector("_ImpostorBoundsCenter", boundsCenter);
-                material.SetFloat("_Cutoff", settings.alphaCutoff);
-                material.SetFloat("_AlphaCutoff", settings.alphaCutoff);
-                material.SetFloat("_SphericalNormalBlend", settings.sphericalNormalBlend);
-
-                var existing = AssetDatabase.LoadAssetAtPath<Material>(materialPath);
-                if (existing != null)
-                    AssetDatabase.DeleteAsset(materialPath);
-
-                AssetDatabase.CreateAsset(material, materialPath);
-                material = null;
+                VerifySavedMaterial(materialPath, expected);
+            }
+            catch
+            {
+                if (material != null && !EditorUtility.IsPersistent(material))
+                    Object.DestroyImmediate(material);
+                throw;
             }
             finally
             {
-                if (material != null)
-                    Object.DestroyImmediate(material);
+                if (expected != null)
+                    Object.DestroyImmediate(expected);
+            }
+        }
+
+        private static void ApplyBakedProperties(
+            Material material,
+            BakeSettings settings,
+            Vector3 boundsCenter,
+            float radius,
+            Texture2D albedo,
+            Texture2D normalDepthAo,
+            Texture2D mask,
+            Texture2D sliceLut)
+        {
+            material.SetTexture("_AlbedoAlphaAtlas", albedo);
+            material.SetTexture("_NormalDepthAOAtlas", normalDepthAo);
+            material.SetTexture("_SliceBoundsLUT", sliceLut);
+            material.SetTexture("_MaskAtlas", mask);
+
+            if (mask != null)
+            {
+                material.SetFloat("_UseMaskAtlas", 1f);
+                material.EnableKeyword("_USE_MASK_ATLAS");
+            }
+            else
+            {
+                material.SetFloat("_UseMaskAtlas", 0f);
+                material.DisableKeyword("_USE_MASK_ATLAS");
             }
 
-            return materialPath;
+            material.SetFloat("_GridSize", settings.gridSize);
+            material.SetFloat("_LowerHemisphereAngle", settings.EffectiveLowerHemisphereAngle);
+            material.SetFloat("_ImpostorRadius", radius);
+            material.SetVector("_BoundsCenter", boundsCenter);
+            material.SetVector("_ImpostorBoundsCenter", boundsCenter);
+            material.SetFloat("_AlphaCutoff", settings.alphaCutoff);
+            material.SetFloat("_SphericalNormalBlend", settings.sphericalNormalBlend);
         }
     }
 }

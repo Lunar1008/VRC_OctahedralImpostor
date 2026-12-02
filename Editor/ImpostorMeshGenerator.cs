@@ -1,8 +1,11 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Runtime.CompilerServices;
 using UnityEditor;
 using UnityEngine;
+
+[assembly: InternalsVisibleTo("Lunar1008.OctahedralImpostor.Editor.Tests")]
 
 namespace ImpostorSystem.Editor
 {
@@ -20,12 +23,18 @@ namespace ImpostorSystem.Editor
             new Vector2(0.5f, 0.5f),
         };
 
+        private static readonly int[] QuadIndices = { 0, 1, 2, 2, 1, 3 };
+
+        private const string RepairUndoName = "Repair Impostor Mesh";
+
         public static bool IsSupportedSliceCount(int sliceCount) =>
             sliceCount == 1 || sliceCount == 2 || sliceCount == 4 || sliceCount == 8;
 
         public static string GetMeshName(int sliceCount) => "Impostor_" + sliceCount + "Slice";
 
-        public static string GetAssetPath(int sliceCount) => MeshFolder + "/" + GetMeshName(sliceCount) + ".asset";
+        public static string GetAssetPath(int sliceCount) => GetAssetPath(MeshFolder, sliceCount);
+
+        internal static string GetAssetPath(string folder, int sliceCount) => folder + "/" + GetMeshName(sliceCount) + ".asset";
 
         public static Mesh CreateMesh(int sliceCount)
         {
@@ -62,12 +71,8 @@ namespace ImpostorSystem.Editor
                     vertex++;
                 }
 
-                triangles[index++] = baseVertex;
-                triangles[index++] = baseVertex + 1;
-                triangles[index++] = baseVertex + 2;
-                triangles[index++] = baseVertex + 2;
-                triangles[index++] = baseVertex + 1;
-                triangles[index++] = baseVertex + 3;
+                foreach (int quadIndex in QuadIndices)
+                    triangles[index++] = baseVertex + quadIndex;
             }
 
             mesh.SetVertices(vertices);
@@ -77,16 +82,29 @@ namespace ImpostorSystem.Editor
             mesh.bounds = new Bounds(Vector3.zero, Vector3.one * 2f);
         }
 
-        public static Mesh EnsureSharedMesh(int sliceCount)
-        {
-            string path = GetAssetPath(sliceCount);
-            var mesh = AssetDatabase.LoadAssetAtPath<Mesh>(path);
-            if (mesh != null)
-                return mesh;
+        public static Mesh EnsureSharedMesh(int sliceCount) => EnsureSharedMesh(MeshFolder, sliceCount);
 
-            mesh = CreateMesh(sliceCount);
-            EnsureAssetFolder(MeshFolder);
-            AssetDatabase.CreateAsset(mesh, path);
+        internal static Mesh EnsureSharedMesh(string folder, int sliceCount)
+        {
+            string path = GetAssetPath(folder, sliceCount);
+            Mesh mesh = LoadMeshAsset(path);
+            if (mesh == null)
+            {
+                mesh = CreateMesh(sliceCount);
+                EnsureAssetFolder(folder);
+                AssetDatabase.CreateAsset(mesh, path);
+            }
+            else if (!HasVertexContract(mesh, sliceCount))
+            {
+                Undo.RecordObject(mesh, RepairUndoName);
+                WriteMesh(mesh, sliceCount);
+                EditorUtility.SetDirty(mesh);
+            }
+            else
+            {
+                return mesh;
+            }
+
             AssetDatabase.SaveAssets();
             return mesh;
         }
@@ -99,43 +117,37 @@ namespace ImpostorSystem.Editor
             return meshes;
         }
 
-        public static Mesh[] GenerateAndSaveMeshes()
+        public static Mesh[] GenerateAndSaveMeshes() => EnsureSharedMeshes();
+
+        public static bool HasVertexContract(Mesh mesh, int sliceCount) =>
+            HasTopology(mesh, sliceCount) && mesh.bounds == new Bounds(Vector3.zero, Vector3.one * 2f);
+
+        private static Mesh LoadMeshAsset(string path)
         {
-            EnsureAssetFolder(MeshFolder);
-            var meshes = new Mesh[SharedSliceCounts.Length];
-            for (int i = 0; i < SharedSliceCounts.Length; i++)
-            {
-                int sliceCount = SharedSliceCounts[i];
-                string path = GetAssetPath(sliceCount);
-                var mesh = AssetDatabase.LoadAssetAtPath<Mesh>(path);
-                if (mesh == null)
-                {
-                    mesh = CreateMesh(sliceCount);
-                    AssetDatabase.CreateAsset(mesh, path);
-                }
-                else if (!HasVertexContract(mesh, sliceCount))
-                {
-                    WriteMesh(mesh, sliceCount);
-                    EditorUtility.SetDirty(mesh);
-                }
+            if (!ImpostorAssetPaths.IsMissingOrAssetOfType<Mesh>(path))
+                throw new InvalidOperationException("'" + path + "' is occupied by an asset that is not a mesh. Move or rename that asset, then generate the impostor meshes again.");
 
-                meshes[i] = mesh;
-            }
-
-            AssetDatabase.SaveAssets();
-            return meshes;
+            return AssetDatabase.LoadAssetAtPath<Mesh>(path);
         }
 
-        public static bool HasVertexContract(Mesh mesh, int sliceCount)
+        private static bool HasTopology(Mesh mesh, int sliceCount)
         {
             if (mesh == null || !IsSupportedSliceCount(sliceCount) || mesh.vertexCount != sliceCount * 4)
                 return false;
 
-            if (mesh.subMeshCount != 1 || mesh.GetTriangles(0).Length != sliceCount * 6)
+            if (mesh.subMeshCount != 1 || mesh.GetTopology(0) != MeshTopology.Triangles)
                 return false;
 
-            if (mesh.bounds != new Bounds(Vector3.zero, Vector3.one * 2f))
+            int[] indices = mesh.GetIndices(0);
+            if (indices.Length != sliceCount * QuadIndices.Length)
                 return false;
+
+            for (int index = 0; index < indices.Length; index++)
+            {
+                int slice = index / QuadIndices.Length;
+                if (indices[index] != slice * QuadCorners.Length + QuadIndices[index % QuadIndices.Length])
+                    return false;
+            }
 
             Vector3[] vertices = mesh.vertices;
             var uv0 = new List<Vector4>(mesh.vertexCount);
@@ -165,8 +177,7 @@ namespace ImpostorSystem.Editor
 
         public static Mesh CreateSpeciesMesh(Mesh source, Vector3 boundsCenter, float radius, string meshName = null)
         {
-            Mesh sourceMesh = source != null ? source : CreateMesh(SharedSliceCounts[0]);
-            Mesh mesh = UnityEngine.Object.Instantiate(sourceMesh);
+            Mesh mesh = source != null ? UnityEngine.Object.Instantiate(source) : CreateMesh(SharedSliceCounts[0]);
             mesh.name = string.IsNullOrEmpty(meshName) ? GetMeshName(SharedSliceCounts[0]) + "_Species" : meshName;
             mesh.bounds = MakeSpeciesBounds(boundsCenter, radius);
             return mesh;
@@ -178,12 +189,14 @@ namespace ImpostorSystem.Editor
             string assetPath = folder + "/" + Sanitize(speciesName) + "_Impostor_" + sliceCount + "Slice.asset";
             Bounds speciesBounds = MakeSpeciesBounds(boundsCenter, radius);
 
-            var mesh = AssetDatabase.LoadAssetAtPath<Mesh>(assetPath);
+            Mesh mesh = LoadMeshAsset(assetPath);
             if (mesh != null)
             {
-                if (mesh.bounds != speciesBounds)
+                if (!HasTopology(mesh, sliceCount) || mesh.bounds != speciesBounds)
                 {
-                    mesh.bounds = speciesBounds;
+                    Undo.RecordObject(mesh, RepairUndoName);
+                    WriteSpeciesMesh(mesh, sliceCount, boundsCenter, radius);
+                    mesh.name = Path.GetFileNameWithoutExtension(assetPath);
                     EditorUtility.SetDirty(mesh);
                     AssetDatabase.SaveAssets();
                 }
@@ -196,6 +209,12 @@ namespace ImpostorSystem.Editor
             AssetDatabase.CreateAsset(mesh, assetPath);
             AssetDatabase.SaveAssets();
             return mesh;
+        }
+
+        public static void WriteSpeciesMesh(Mesh mesh, int sliceCount, Vector3 boundsCenter, float radius)
+        {
+            WriteMesh(mesh, sliceCount);
+            mesh.bounds = MakeSpeciesBounds(boundsCenter, radius);
         }
 
         private static Bounds MakeSpeciesBounds(Vector3 boundsCenter, float radius) =>

@@ -352,7 +352,7 @@ namespace ImpostorSystem.Editor
             AssetDatabase.Contains(targetPrefab);
 
         private bool HasValidImpostorMaterial =>
-            impostorBaseMaterial != null &&
+            ImpostorMaterialContract.IsValid(impostorBaseMaterial) &&
             EditorUtility.IsPersistent(impostorBaseMaterial) &&
             AssetDatabase.Contains(impostorBaseMaterial);
 
@@ -852,6 +852,7 @@ namespace ImpostorSystem.Editor
         {
             bool prefabChanged = targetPrefab != lastTargetPrefab;
             lastTargetPrefab = targetPrefab;
+            string targetGuid = targetPrefab == null ? string.Empty : AssetDatabase.AssetPathToGUID(AssetDatabase.GetAssetPath(targetPrefab));
 
             bool stateMutated = false;
 
@@ -871,7 +872,7 @@ namespace ImpostorSystem.Editor
 
                 if (hasBakeResult &&
                     (targetPrefab == null ||
-                     !string.Equals(lastBakeResult.prefabName, targetPrefab.name, StringComparison.Ordinal)))
+                     !string.Equals(lastBakeResult.sourceGuid, targetGuid, StringComparison.Ordinal)))
                 {
                     hasBakeResult = false;
                     lastBakeResult = default;
@@ -884,7 +885,7 @@ namespace ImpostorSystem.Editor
 
             if (targetPrefab != null && (!outputPrefabPathManuallyEdited || string.IsNullOrWhiteSpace(outputPrefabPath)))
             {
-                string suggested = DefaultPrefabFolder + "/" + targetPrefab.name + "_Impostor.prefab";
+                string suggested = DefaultPrefabFolder + "/" + targetGuid + "/" + targetPrefab.name + "_Impostor.prefab";
                 _syncingOutputPath = true;
                 try
                 {
@@ -1017,6 +1018,9 @@ namespace ImpostorSystem.Editor
             if (!path.EndsWith(".prefab", StringComparison.OrdinalIgnoreCase) ||
                 string.IsNullOrEmpty(Path.GetFileNameWithoutExtension(path)))
                 return TriValidationResult.Error("출력 경로는 유효한 .prefab 파일명이어야 합니다.");
+
+            if (targetPrefab != null && AssetDatabase.LoadMainAssetAtPath(path) == targetPrefab)
+                return TriValidationResult.Error("원본 프리팹과 다른 출력 경로를 지정하세요.");
 
             return TriValidationResult.Valid;
         }

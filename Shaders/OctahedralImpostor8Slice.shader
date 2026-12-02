@@ -308,18 +308,18 @@ Shader "Octahedral Impostor/8-Slice"
         }
 
         // The ShadowCaster pass also renders the camera depth texture used for screen-space shadows; that render must
-        // reproduce the camera-facing billboard. A light's shadow map is rendered from the light itself: directional
-        // maps are orthographic and look down the light direction, spot maps are perspective from the light position.
+        // reproduce the camera-facing billboard. Built-in clears unity_LightShadowBias for the camera depth texture, while
+        // every directional shadow map sets y = 1 (near-plane pancaking) and spot maps carry their depth / normal bias.
+        // A spot light with both biases at zero is only recognisable by its shadow camera sitting on the light.
         bool ImpostorIsLightShadowPass()
         {
         #if defined(SHADOWS_CUBE)
             return true;
         #else
-            bool orthographic = UNITY_MATRIX_P[3][3] > 0.5;
-            bool directionalLightView = orthographic && dot(UNITY_MATRIX_V[2].xyz, ImpostorSafeNormalize(_WorldSpaceLightPos0.xyz)) > 0.99;
+            if (any(unity_LightShadowBias != 0.0))
+                return true;
             float3 lightVS = mul(UNITY_MATRIX_V, float4(_WorldSpaceLightPos0.xyz, 1.0)).xyz;
-            bool spotLightView = !orthographic && dot(lightVS, lightVS) < 1e-4;
-            return _WorldSpaceLightPos0.w < 0.5 ? directionalLightView : spotLightView;
+            return _WorldSpaceLightPos0.w > 0.5 && UNITY_MATRIX_P[3][3] < 0.5 && dot(lightVS, lightVS) < 1e-4;
         #endif
         }
 
@@ -471,9 +471,12 @@ Shader "Octahedral Impostor/8-Slice"
 
             o.positionOS = ImpostorCaptureToObject(tree, p);
             o.positionWS = mul(unity_ObjectToWorld, float4(o.positionOS, 1.0)).xyz;
-            o.centerRadiusWS = float4(centerWS, radiusWS);
-            float3 axisWS = viewer.orient.w > 0.5 ? viewer.orient.xyz - centerWS : viewer.orient.xyz;
-            o.axisFadeWS = float4(ImpostorSafeNormalize(axisWS), fade);
+            // Depth planes dot(capture, viewDir) = offset map to world planes along the inverse transpose of viewDir; under
+            // nonuniform scale neither that normal nor its spacing matches the direction to the viewer or the largest scale.
+            float3 axisCovectorWS = mul(ImpostorRotateYaw(viewDir, tree.sinYaw, tree.cosYaw), (float3x3)unity_WorldToObject) / tree.scale;
+            float worldPerCaptureUnit = rsqrt(max(dot(axisCovectorWS, axisCovectorWS), 1e-12));
+            o.centerRadiusWS = float4(centerWS, radius * worldPerCaptureUnit);
+            o.axisFadeWS = float4(axisCovectorWS * worldPerCaptureUnit, fade);
             o.yawColor = float4(tree.sinYaw, tree.cosYaw, tree.colorVariation, 0.0);
         #if defined(_IMPOSTOR_DEBUG_VIEW)
             o.debugInfo = float4(v.texcoord.x, v.texcoord.y, slice, sliceCount);

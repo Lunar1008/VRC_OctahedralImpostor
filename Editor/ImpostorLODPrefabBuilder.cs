@@ -5,7 +5,10 @@ using System.IO;
 using ImpostorSystem.Editor;
 using TriInspector;
 using UnityEditor;
+using UnityEditor.SceneManagement;
 using UnityEngine;
+using UnityEngine.SceneManagement;
+using static ImpostorSystem.Editor.ImpostorAssetPaths;
 
 namespace ImpostorSystem.EditorTools
 {
@@ -126,19 +129,9 @@ namespace ImpostorSystem.EditorTools
 
     public static class ImpostorLODPrefabBuilder
     {
-        public const string MeshRoot = "Assets/ImpostorSystem/Meshes";
-        public const string GeneratedMeshRoot = "Assets/ImpostorSystem/Meshes/Generated";
-        public const string GeneratedMaterialRoot = "Assets/ImpostorSystem/Materials/Generated";
+        const string PrefabExtension = ".prefab";
 
         public static readonly int[] SliceLevels = { 8, 4, 2, 1 };
-
-        static readonly Vector2[] Corners =
-        {
-            new Vector2(0f, 0f),
-            new Vector2(1f, 0f),
-            new Vector2(0f, 1f),
-            new Vector2(1f, 1f)
-        };
 
         public static GameObject BuildLODPrefab(GameObject sourceTreePrefab, Material impostorBaseMaterial, string outputPrefabPath, LODBuildSettings settings)
         {
@@ -148,9 +141,12 @@ namespace ImpostorSystem.EditorTools
                 return null;
             }
 
-            if (impostorBaseMaterial == null)
+            if (!ImpostorMaterialContract.IsValid(impostorBaseMaterial))
             {
-                Debug.LogError("[ImpostorLOD] An impostor base material is required.");
+                Debug.LogError(
+                    "[ImpostorLOD] The impostor base material must use the '" + OctahedralImpostorBaker.OutputShaderName +
+                    "' shader with its albedo, normal and slice-bounds LUT atlases assigned. Bake the source tree and use the baked material.",
+                    impostorBaseMaterial);
                 return null;
             }
 
@@ -161,9 +157,9 @@ namespace ImpostorSystem.EditorTools
             }
 
             outputPrefabPath = outputPrefabPath.Replace('\\', '/').TrimEnd('/');
-            if (!outputPrefabPath.EndsWith(".prefab", StringComparison.OrdinalIgnoreCase))
+            if (!outputPrefabPath.EndsWith(PrefabExtension, StringComparison.OrdinalIgnoreCase))
             {
-                outputPrefabPath += ".prefab";
+                outputPrefabPath += PrefabExtension;
             }
 
             if (!ValidateThresholds(settings))
@@ -178,11 +174,28 @@ namespace ImpostorSystem.EditorTools
                 return null;
             }
 
-            EnsureFolder(prefabFolder);
+            if (!CheckAliasing(sourceTreePrefab, impostorBaseMaterial, outputPrefabPath) || !CheckOutputOwnership(outputPrefabPath))
+            {
+                return null;
+            }
 
-            GameObject instance = UnityEngine.Object.Instantiate(sourceTreePrefab);
+            Scene buildScene = EditorSceneManager.NewPreviewScene();
+            try
+            {
+                return Build(sourceTreePrefab, impostorBaseMaterial, outputPrefabPath, settings, buildScene);
+            }
+            finally
+            {
+                EditorSceneManager.ClosePreviewScene(buildScene);
+            }
+        }
+
+        static GameObject Build(GameObject sourceTreePrefab, Material impostorBaseMaterial, string outputPrefabPath, LODBuildSettings settings, Scene buildScene)
+        {
+            GameObject instance = InstantiateClone(sourceTreePrefab, buildScene);
             instance.name = sourceTreePrefab.name;
-            instance.transform.SetPositionAndRotation(Vector3.zero, Quaternion.identity);
+            instance.transform.localPosition = Vector3.zero;
+            instance.transform.localRotation = Quaternion.identity;
             instance.transform.localScale = Vector3.one;
 
             if (PrefabUtility.IsPartOfPrefabInstance(instance))
@@ -196,7 +209,6 @@ namespace ImpostorSystem.EditorTools
             if (lod0.Count == 0)
             {
                 Debug.LogError("[ImpostorLOD] '" + sourceTreePrefab.name + "' has no renderers to use as LOD0.", sourceTreePrefab);
-                UnityEngine.Object.DestroyImmediate(instance);
                 return null;
             }
 
@@ -206,18 +218,18 @@ namespace ImpostorSystem.EditorTools
                 UnityEngine.Object.DestroyImmediate(sourceGroup);
             }
 
-            string speciesKey = Sanitize(Path.GetFileNameWithoutExtension(outputPrefabPath));
             Vector3 boundsCenter;
             float radius;
             ResolveSpeciesBounds(impostorBaseMaterial, lod0, out boundsCenter, out radius);
 
+            EnsureFolder(GeneratedFolder(outputPrefabPath));
             var impostorRenderers = new Dictionary<int, Renderer>(SliceLevels.Length);
             foreach (int sliceLevel in SliceLevels)
             {
-                Mesh mesh = EnsureFittedMesh(sliceLevel, speciesKey, boundsCenter, radius);
-                Material material = EnsureLODMaterial(impostorBaseMaterial, speciesKey, sliceLevel);
+                Mesh mesh = EnsureGeneratedMesh(GeneratedMeshPath(outputPrefabPath, sliceLevel), sliceLevel, boundsCenter, radius);
+                Material material = EnsureGeneratedMaterial(impostorBaseMaterial, GeneratedMaterialPath(outputPrefabPath, sliceLevel), sliceLevel);
 
-                var child = new GameObject("Impostor_" + sliceLevel + "Slice");
+                var child = new GameObject(ImpostorChildName(sliceLevel));
                 child.transform.SetParent(instance.transform, false);
                 child.transform.localPosition = Vector3.zero;
                 child.transform.localRotation = Quaternion.identity;
@@ -254,7 +266,6 @@ namespace ImpostorSystem.EditorTools
 
             bool saved;
             GameObject savedPrefab = PrefabUtility.SaveAsPrefabAsset(instance, outputPrefabPath, out saved);
-            UnityEngine.Object.DestroyImmediate(instance);
             AssetDatabase.SaveAssets();
 
             if (!saved || savedPrefab == null)
@@ -270,106 +281,35 @@ namespace ImpostorSystem.EditorTools
             return savedPrefab;
         }
 
-        public static Mesh EnsureTemplateMesh(int sliceLevel)
+        static Mesh EnsureGeneratedMesh(string path, int sliceLevel, Vector3 boundsCenter, float radius)
         {
-            string path = TemplateMeshPath(sliceLevel);
-            Mesh mesh = AssetDatabase.LoadAssetAtPath<Mesh>(path);
-            if (mesh != null)
+            Mesh mesh = AssetDatabase.LoadMainAssetAtPath(path) as Mesh;
+            bool created = mesh == null;
+            if (created)
             {
-                return mesh;
+                mesh = new Mesh();
             }
 
-            EnsureFolder(MeshRoot);
-            mesh = BuildTemplateMesh(sliceLevel, Vector3.zero, 1f);
-            mesh.name = TemplateMeshName(sliceLevel);
-            AssetDatabase.CreateAsset(mesh, path);
+            ImpostorMeshGenerator.WriteSpeciesMesh(mesh, sliceLevel, boundsCenter, radius);
+            mesh.name = Path.GetFileNameWithoutExtension(path);
+            if (created)
+            {
+                AssetDatabase.CreateAsset(mesh, path);
+            }
+            else
+            {
+                EditorUtility.SetDirty(mesh);
+            }
+
             return mesh;
         }
 
-        public static Mesh BuildTemplateMesh(int sliceLevel, Vector3 boundsCenter, float radius)
+        static Material EnsureGeneratedMaterial(Material baseMaterial, string path, int sliceLevel)
         {
-            int sliceCount = Mathf.Clamp(sliceLevel, 1, 8);
-            int vertexCount = sliceCount * Corners.Length;
-            var vertices = new Vector3[vertexCount];
-            var uv0 = new List<Vector4>(vertexCount);
-            var uv1 = new List<Vector4>(vertexCount);
-            var uv2 = new List<Vector4>(vertexCount);
-            var triangles = new int[sliceCount * 6];
-
-            for (int slice = 0; slice < sliceCount; slice++)
-            {
-                int vertexBase = slice * Corners.Length;
-                int triangleBase = slice * 6;
-                for (int corner = 0; corner < Corners.Length; corner++)
-                {
-                    vertices[vertexBase + corner] = Vector3.zero;
-                    uv0.Add(new Vector4(Corners[corner].x, Corners[corner].y, slice, sliceCount));
-                    uv1.Add(new Vector4(0f, 0f, 0f, 1f));
-                    uv2.Add(Vector4.zero);
-                }
-
-                triangles[triangleBase + 0] = vertexBase + 0;
-                triangles[triangleBase + 1] = vertexBase + 1;
-                triangles[triangleBase + 2] = vertexBase + 2;
-                triangles[triangleBase + 3] = vertexBase + 2;
-                triangles[triangleBase + 4] = vertexBase + 1;
-                triangles[triangleBase + 5] = vertexBase + 3;
-            }
-
-            var mesh = new Mesh();
-            mesh.indexFormat = UnityEngine.Rendering.IndexFormat.UInt16;
-            mesh.vertices = vertices;
-            mesh.SetUVs(0, uv0);
-            mesh.SetUVs(1, uv1);
-            mesh.SetUVs(2, uv2);
-            mesh.triangles = triangles;
-            mesh.bounds = new Bounds(boundsCenter, Vector3.one * Mathf.Max(radius * 2f, 0.001f));
-            return mesh;
-        }
-
-        public static Mesh EnsureFittedMesh(int sliceLevel, string speciesKey, Vector3 boundsCenter, float radius)
-        {
-            speciesKey = Sanitize(speciesKey);
-            var required = new Bounds(boundsCenter, Vector3.one * Mathf.Max(radius * 2f, 0.001f));
-
-            Mesh template = AssetDatabase.LoadAssetAtPath<Mesh>(TemplateMeshPath(sliceLevel));
-            if (template != null && Covers(template.bounds, required))
-            {
-                return template;
-            }
-
-            string fileName = "Impostor_" + sliceLevel + "Slice_" + speciesKey;
-            string path = GeneratedMeshRoot + "/" + fileName + ".asset";
-
-            Mesh existing = AssetDatabase.LoadAssetAtPath<Mesh>(path);
-            if (existing != null)
-            {
-                if (existing.bounds != required)
-                {
-                    existing.bounds = required;
-                    EditorUtility.SetDirty(existing);
-                }
-
-                return existing;
-            }
-
-            EnsureFolder(GeneratedMeshRoot);
-            Mesh mesh = CreateFittedMesh(sliceLevel, fileName, boundsCenter, radius);
-            AssetDatabase.CreateAsset(mesh, path);
-            return mesh;
-        }
-
-        public static Material EnsureLODMaterial(Material baseMaterial, string speciesKey, int sliceLevel)
-        {
-            speciesKey = Sanitize(speciesKey);
-            string fileName = speciesKey + "_Impostor" + sliceLevel + "Slice";
-            string path = GeneratedMaterialRoot + "/" + fileName + ".mat";
-            EnsureFolder(GeneratedMaterialRoot);
-
-            Material material = AssetDatabase.LoadAssetAtPath<Material>(path);
+            Material material = AssetDatabase.LoadMainAssetAtPath(path) as Material;
             if (material == null)
             {
-                material = new Material(baseMaterial) { name = fileName };
+                material = new Material(baseMaterial) { name = Path.GetFileNameWithoutExtension(path) };
                 AssetDatabase.CreateAsset(material, path);
             }
             else
@@ -391,24 +331,135 @@ namespace ImpostorSystem.EditorTools
             ImpostorMeshGenerator.EnsureAssetFolder(folder);
         }
 
-        static Mesh CreateFittedMesh(int sliceLevel, string assetName, Vector3 boundsCenter, float radius)
+        static string GeneratedFolder(string outputPrefabPath)
         {
-            Mesh template = EnsureTemplateMesh(sliceLevel);
-            Mesh mesh = UnityEngine.Object.Instantiate(template);
-            mesh.name = assetName;
-            mesh.bounds = new Bounds(boundsCenter, Vector3.one * Mathf.Max(radius * 2f, 0.001f));
-            return mesh;
+            return outputPrefabPath.Substring(0, outputPrefabPath.Length - PrefabExtension.Length) + "_Generated";
         }
 
-        static bool Covers(Bounds outer, Bounds required)
+        static string GeneratedAssetPath(string outputPrefabPath, int sliceLevel, string extension)
         {
-            Vector3 outerMin = outer.center - outer.extents;
-            Vector3 outerMax = outer.center + outer.extents;
-            Vector3 requiredMin = required.center - required.extents;
-            Vector3 requiredMax = required.center + required.extents;
+            return GeneratedFolder(outputPrefabPath) + "/" + Path.GetFileNameWithoutExtension(outputPrefabPath) + "_Impostor" + sliceLevel + "Slice" + extension;
+        }
 
-            return outerMin.x <= requiredMin.x && outerMin.y <= requiredMin.y && outerMin.z <= requiredMin.z
-                && outerMax.x >= requiredMax.x && outerMax.y >= requiredMax.y && outerMax.z >= requiredMax.z;
+        static string GeneratedMeshPath(string outputPrefabPath, int sliceLevel)
+        {
+            return GeneratedAssetPath(outputPrefabPath, sliceLevel, ".asset");
+        }
+
+        static string GeneratedMaterialPath(string outputPrefabPath, int sliceLevel)
+        {
+            return GeneratedAssetPath(outputPrefabPath, sliceLevel, ".mat");
+        }
+
+        static string ImpostorChildName(int sliceLevel)
+        {
+            return "Impostor_" + sliceLevel + "Slice";
+        }
+
+        static List<string> GeneratedTargets(string outputPrefabPath)
+        {
+            var targets = new List<string>(SliceLevels.Length * 2);
+            foreach (int sliceLevel in SliceLevels)
+            {
+                targets.Add(GeneratedMeshPath(outputPrefabPath, sliceLevel));
+                targets.Add(GeneratedMaterialPath(outputPrefabPath, sliceLevel));
+            }
+
+            return targets;
+        }
+
+        static bool CheckAliasing(GameObject source, Material baseMaterial, string outputPrefabPath)
+        {
+            var targets = GeneratedTargets(outputPrefabPath);
+            targets.Add(outputPrefabPath);
+            string aliased = FindReferencedTarget(targets, new UnityEngine.Object[] { source, baseMaterial });
+            if (aliased != null)
+            {
+                Debug.LogError("[ImpostorLOD] '" + aliased + "' is a target of this build but is used by the source prefab or the base material, so it was left untouched. Choose another output path or move that asset.", source);
+                return false;
+            }
+
+            foreach (int sliceLevel in SliceLevels)
+            {
+                if (source.transform.Find(ImpostorChildName(sliceLevel)) != null)
+                {
+                    Debug.LogError("[ImpostorLOD] '" + source.name + "' already has a child named '" + ImpostorChildName(sliceLevel) + "', which is reserved for generated impostor renderers. Rename that child or select the original tree prefab.", source);
+                    return false;
+                }
+            }
+
+            foreach (Renderer renderer in source.GetComponentsInChildren<Renderer>(true))
+            {
+                foreach (Material material in renderer.sharedMaterials)
+                {
+                    if (material != null && material.shader != null && material.shader.name == OctahedralImpostorBaker.OutputShaderName)
+                    {
+                        Debug.LogError("[ImpostorLOD] '" + renderer.name + "' in '" + source.name + "' already renders with the impostor shader, so the source looks like a generated impostor prefab. Select the original 3D tree prefab.", source);
+                        return false;
+                    }
+                }
+            }
+
+            return true;
+        }
+
+        static bool CheckOutputOwnership(string outputPrefabPath)
+        {
+            UnityEngine.Object existing = AssetDatabase.LoadMainAssetAtPath(outputPrefabPath);
+            if (existing != null || IsOccupied(outputPrefabPath))
+            {
+                if (IsOwnedOutput(existing as GameObject, outputPrefabPath))
+                {
+                    return true;
+                }
+
+                Debug.LogError("[ImpostorLOD] '" + outputPrefabPath + "' already exists and was not generated by the impostor LOD builder for this path, so it was left untouched. Delete it or choose another output path.", existing);
+                return false;
+            }
+
+            foreach (string target in GeneratedTargets(outputPrefabPath))
+            {
+                if (IsOccupied(target))
+                {
+                    Debug.LogError("[ImpostorLOD] '" + target + "' already exists but no impostor LOD prefab at '" + outputPrefabPath + "' owns it, so it was left untouched. Move or delete it, or choose another output path.", AssetDatabase.LoadMainAssetAtPath(target));
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        static bool IsOwnedOutput(GameObject prefab, string outputPrefabPath)
+        {
+            if (prefab == null || prefab.GetComponent<LODGroup>() == null)
+            {
+                return false;
+            }
+
+            foreach (int sliceLevel in SliceLevels)
+            {
+                Transform child = prefab.transform.Find(ImpostorChildName(sliceLevel));
+                MeshFilter filter = child != null ? child.GetComponent<MeshFilter>() : null;
+                MeshRenderer renderer = child != null ? child.GetComponent<MeshRenderer>() : null;
+                if (filter == null || renderer == null || filter.sharedMesh == null || renderer.sharedMaterial == null ||
+                    filter.sharedMesh != AssetDatabase.LoadMainAssetAtPath(GeneratedMeshPath(outputPrefabPath, sliceLevel)) ||
+                    renderer.sharedMaterial != AssetDatabase.LoadMainAssetAtPath(GeneratedMaterialPath(outputPrefabPath, sliceLevel)))
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        static GameObject InstantiateClone(GameObject source, Scene scene)
+        {
+            var holder = new GameObject();
+            SceneManager.MoveGameObjectToScene(holder, scene);
+            GameObject clone = UnityEngine.Object.Instantiate(source, holder.transform, false);
+            clone.transform.SetParent(null, false);
+            UnityEngine.Object.DestroyImmediate(holder);
+            return clone;
         }
 
         static bool ValidateThresholds(LODBuildSettings settings)
@@ -441,17 +492,20 @@ namespace ImpostorSystem.EditorTools
             LODGroup sourceGroup = sourcePrefab.GetComponent<LODGroup>();
             if (sourceGroup != null)
             {
+                var cloneOf = new Dictionary<Transform, Transform>();
+                MapClone(sourcePrefab.transform, instance.transform, cloneOf);
+
                 LOD[] sourceLods = sourceGroup.GetLODs();
                 for (int level = 0; level < sourceLods.Length; level++)
                 {
                     foreach (Renderer sourceRenderer in sourceLods[level].renderers)
                     {
-                        if (sourceRenderer == null)
+                        if (sourceRenderer == null || !cloneOf.TryGetValue(sourceRenderer.transform, out Transform instanceTransform))
                         {
                             continue;
                         }
 
-                        Renderer instanceRenderer = FindRendererBySource(sourcePrefab.transform, instance.transform, sourceRenderer.transform);
+                        Renderer instanceRenderer = instanceTransform.GetComponent<Renderer>();
                         if (instanceRenderer == null || !assigned.Add(instanceRenderer))
                         {
                             continue;
@@ -482,30 +536,13 @@ namespace ImpostorSystem.EditorTools
             }
         }
 
-        static Renderer FindRendererBySource(Transform sourceRoot, Transform instanceRoot, Transform sourceRenderer)
+        static void MapClone(Transform source, Transform clone, Dictionary<Transform, Transform> cloneOf)
         {
-            string path = RelativePath(sourceRoot, sourceRenderer);
-            Transform found = string.IsNullOrEmpty(path) ? instanceRoot : instanceRoot.Find(path);
-            return found == null ? null : found.GetComponent<Renderer>();
-        }
-
-        static string RelativePath(Transform root, Transform target)
-        {
-            if (target == root)
+            cloneOf.Add(source, clone);
+            for (int index = 0; index < source.childCount; index++)
             {
-                return string.Empty;
+                MapClone(source.GetChild(index), clone.GetChild(index), cloneOf);
             }
-
-            var parts = new List<string>();
-            Transform current = target;
-            while (current != null && current != root)
-            {
-                parts.Add(current.name);
-                current = current.parent;
-            }
-
-            parts.Reverse();
-            return string.Join("/", parts);
         }
 
         static void ResolveSpeciesBounds(Material baseMaterial, List<Renderer> lod0Renderers, out Vector3 boundsCenter, out float radius)
@@ -557,31 +594,6 @@ namespace ImpostorSystem.EditorTools
 
             boundsCenter = combined.center;
             radius = Mathf.Max(combined.extents.magnitude, 0.01f);
-        }
-
-        static string TemplateMeshName(int sliceLevel)
-        {
-            return "Impostor_" + Mathf.Clamp(sliceLevel, 1, 8) + "Slice";
-        }
-
-        static string TemplateMeshPath(int sliceLevel)
-        {
-            return MeshRoot + "/" + TemplateMeshName(sliceLevel) + ".asset";
-        }
-
-        static string Sanitize(string name)
-        {
-            if (string.IsNullOrEmpty(name))
-            {
-                return "Species";
-            }
-
-            foreach (char invalid in Path.GetInvalidFileNameChars())
-            {
-                name = name.Replace(invalid, '_');
-            }
-
-            return name.Replace(' ', '_');
         }
     }
 }

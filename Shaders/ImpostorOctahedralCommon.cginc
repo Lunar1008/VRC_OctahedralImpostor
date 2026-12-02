@@ -192,15 +192,20 @@ float4 ImpostorRelaxBoundsTowardZenith(float4 bounds, float localDirY)
     return lerp(span, float4(0.0, 1.0, 0.0, 1.0), t);
 }
 
+// VRChat client globals (creators.vrchat.com "VRChat Shader Globals"); zero outside the VRChat client.
+float _VRChatMirrorMode;
+float3 _VRChatMirrorCameraPos;
+
 // Both eyes must pick identical frames, slice counts and billboard orientation.
-// USING_STEREO_MATRICES is defined for UNITY_SINGLE_PASS_STEREO and for STEREO_INSTANCING_ON wherever the platform
-// supports it, and is the condition under which unity_StereoWorldSpaceCameraPos is declared.
+// USING_STEREO_MATRICES is defined for single-pass, single-pass instanced and multiview stereo, and is the condition
+// under which unity_StereoWorldSpaceCameraPos is declared. Multi-pass stereo renders each eye as a separate mono
+// view, where only VRChat mirrors (viewed in VR) publish an eye-independent camera position.
 float3 GetStereoCenterCameraPosWS()
 {
 #if defined(USING_STEREO_MATRICES)
     return 0.5 * (unity_StereoWorldSpaceCameraPos[0] + unity_StereoWorldSpaceCameraPos[1]);
 #else
-    return _WorldSpaceCameraPos.xyz;
+    return _VRChatMirrorMode > 0.5 ? _VRChatMirrorCameraPos : _WorldSpaceCameraPos.xyz;
 #endif
 }
 

@@ -75,7 +75,7 @@ namespace ImpostorSystem.Editor
         [PropertyOrder(80)]
         [ValidateInput(nameof(ValidateOutputFolder))]
         [LabelText("출력 폴더")]
-        [PropertyTooltip("PNG와 <프리팹명>_Impostor.mat를 저장할 Assets 폴더입니다. 없으면 생성되며 재베이크 시 PNG는 덮어쓰고 머티리얼은 새로 만듭니다.")]
+        [PropertyTooltip("Assets 폴더입니다. 결과는 <출력 폴더>/<원본 GUID>/ 아래에 AlbedoAlpha.png, NormalDepthAO.png, Mask.png(선택), SliceBoundsLUT.png, Impostor.mat 고정 이름으로 저장됩니다. 재베이크(프리팹 이름 변경 후 포함) 시 같은 에셋을 갱신해 GUID 참조와 사용자 머티리얼 설정이 유지됩니다.")]
         public string outputFolder;
 
         [Group("atlas")]
@@ -288,7 +288,7 @@ namespace ImpostorSystem.Editor
     {
         [ReadOnly]
         [LabelText("성공 여부")]
-        [PropertyTooltip("베이크 성공 여부입니다. 실패 시 아래 메시지에 원인이 기록되며 에셋은 생성되지 않습니다.")]
+        [PropertyTooltip("베이크 성공 여부입니다. 실패 시 아래 메시지에 원인이 기록되며 기존 결과 에셋은 변경되지 않습니다.")]
         public bool success;
 
         [ReadOnly]
@@ -298,8 +298,13 @@ namespace ImpostorSystem.Editor
 
         [ReadOnly]
         [LabelText("프리팹 이름")]
-        [PropertyTooltip("베이크 대상 프리팹 이름입니다. 생성되는 PNG와 머티리얼 파일명의 접두사로 쓰입니다.")]
+        [PropertyTooltip("베이크 대상 프리팹 이름입니다. 결과 파일 위치는 이름이 아니라 원본 GUID 폴더와 고정 파일명으로 정해집니다.")]
         public string prefabName;
+
+        [ReadOnly]
+        [LabelText("원본 GUID")]
+        [PropertyTooltip("베이크 대상 프리팹 에셋의 GUID입니다. 결과 하위 폴더 이름이자 재베이크 시 같은 결과를 찾는 식별자입니다.")]
+        public string sourceGuid;
 
         [ReadOnly]
         [LabelText("알베도 아틀라스")]
