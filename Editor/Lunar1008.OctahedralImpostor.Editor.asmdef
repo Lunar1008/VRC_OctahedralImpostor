@@ -1,0 +1,19 @@
+{
+  "name": "Lunar1008.OctahedralImpostor.Editor",
+  "rootNamespace": "ImpostorSystem",
+  "references": [
+    "TriInspector",
+    "TriInspector.Editor"
+  ],
+  "includePlatforms": [
+    "Editor"
+  ],
+  "excludePlatforms": [],
+  "allowUnsafeCode": false,
+  "overrideReferences": false,
+  "precompiledReferences": [],
+  "autoReferenced": true,
+  "defineConstraints": [],
+  "versionDefines": [],
+  "noEngineReferences": false
+}

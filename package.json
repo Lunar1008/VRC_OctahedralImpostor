@@ -1,0 +1,18 @@
+{
+  "name": "com.lunar1008.octahedral-impostor",
+  "version": "1.0.0",
+  "displayName": "Octahedral Impostor",
+  "description": "8-slice octahedral impostor baking, LOD prefabs and chunk merging for Unity's Built-in Render Pipeline. Requires preinstalled Tri Inspector 1.x and Light Volumes. VRChat Udon controllers are an optional sample.",
+  "unity": "2022.3",
+  "license": "MIT",
+  "author": {
+    "name": "Lunar1008"
+  },
+  "samples": [
+    {
+      "displayName": "Udon Controllers",
+      "description": "Optional quality and environment controllers. Requires the VRChat Worlds SDK with UdonSharp and Unity UI before importing.",
+      "path": "Samples~/UdonControllers"
+    }
+  ]
+}
