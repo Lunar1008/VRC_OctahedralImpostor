@@ -13,7 +13,7 @@ Unity 2022.3 Built-in Render Pipeline 및 VRChat 월드를 위한 **8-Slice Octa
 
 1. [사전 요구사항 및 선행 패키지 설치](#사전-요구사항-및-선행-패키지-설치)
 2. [패키지 설치 (UPM Git URL)](#패키지-설치-upm-git-url)
-3. [기존 Assets 설치에서 마이그레이션](#기존-assets-설치에서-마이그레이션)
+3. [로컬 패키지로 개발하기](#로컬-패키지로-개발하기)
 4. [선택 샘플: Udon Controllers 임포트](#선택-샘플-udon-controllers-임포트)
 5. [기본 워크플로우 (8-Slice Impostor Studio)](#기본-워크플로우-8-slice-impostor-studio)
    - [1. 베이크](#1-베이크)
@@ -127,27 +127,13 @@ Unity 2022.3 Built-in Render Pipeline 및 VRChat 월드를 위한 **8-Slice Octa
 
 ---
 
-## 기존 Assets 설치에서 마이그레이션
+## 로컬 패키지로 개발하기
 
-이전 방식처럼 소스 스크립트와 셰이더를 프로젝트의 `Assets/` 폴더에 직접 복사해 사용하던 프로젝트에서 UPM 패키지(`com.lunar1008.octahedral-impostor`)로 전환할 때는 아래 사항을 반드시 지켜 주세요.
+1. 저장소를 로컬에 클론합니다.
+2. 테스트 프로젝트의 `Window > Package Manager > + > Add package from disk...`에서 클론한 저장소 루트의 `package.json`을 선택합니다.
+3. 클론의 스크립트나 셰이더를 수정하고 저장한 뒤 Unity로 돌아가 변경을 확인합니다. 테스트를 위해 커밋하거나 푸시할 필요는 없습니다.
 
-1. **프로젝트 백업**: 마이그레이션 전 프로젝트 전체를 백업하거나 Git 커밋으로 현재 상태를 안전하게 저장합니다.
-2. **중복 소스·GUID 공존 금지**: 기존 `Assets/`에 남아 있는 패키지 원본 스크립트·셰이더와 UPM 패키지를 **동시에 설치하지 마세요**. 동일한 GUID·클래스명·셰이더명이 중복되면 스크립트 컴파일 오류, GUID 충돌, 셰이더/머티리얼 참조 오류가 발생합니다.
-   - 제거 대상 (패키지가 제공하는 소스 및 해당 `.meta`):
-     - `Assets/ImpostorSystem/Editor/`
-     - `Assets/ImpostorSystem/Shaders/`
-     - 기존에 프로젝트로 복사해 둔 Udon 컨트롤러 소스(`ImpostorQualityController.cs`, `ImpostorEnvironmentSync.cs` 등)를 패키지 샘플로 전환하려는 경우 해당 기존 복사본
-3. **생성된 에셋 보존**: 사용자가 베이크하거나 빌드한 결과물 폴더는 **삭제하지 말고 그대로 유지**하세요.
-   - 보존 대상:
-     - `Assets/ImpostorSystem/Baked/` (아틀라스 PNG, LUT, 기본 임포스터 머티리얼)
-     - `Assets/ImpostorSystem/Meshes/` (공용 베이스 메시 및 `Generated/` 종별 메시)
-     - `Assets/ImpostorSystem/Materials/` (`Generated/` 단계별 LOD 머티리얼)
-     - `Assets/ImpostorSystem/Prefabs/` (생성된 LOD 프리팹)
-     - `Assets/ImpostorSystem/Chunks/` (병합된 청크 메시 및 머티리얼)
-4. **UPM 설치 및 확인**:
-   - 위 중복 소스 제거 후(권장: Unity 종료 상태에서 정리하거나 UPM 추가 직전 정리) 본 패키지를 UPM으로 설치합니다.
-   - Udon 컨트롤러가 필요하면 Package Manager에서 **`Octahedral Impostor`** 선택 후 **`Udon Controllers`** 샘플을 임포트하고, 씬/프리팹의 스크립트 참조를 확인합니다.
-   - 기존 머티리얼의 `Octahedral Impostor/8-Slice` 셰이더 연결과 생성 에셋이 정상적으로 유지되는지 확인합니다.
+Git URL로 설치한 패키지의 `Library/PackageCache`는 직접 수정하지 마세요. 캐시가 갱신되면 변경 사항이 사라질 수 있습니다.
 
 ---
 
