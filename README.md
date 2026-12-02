@@ -27,46 +27,14 @@ Unity 2022.3 Built-in Render Pipeline 및 VRChat 월드를 위한 **8-Slice Octa
 
 ## 사전 요구사항 및 선행 패키지 설치
 
-> **서드파티 패키지 미포함 안내**
-> 본 패키지는 **Tri-Inspector**, **VRC Light Volumes**, **VRChat Worlds SDK** 등 서드파티 패키지를 재배포하거나 동봉하지 않습니다. 본 패키지를 설치하기 전에 아래 필수 의존 패키지를 각 공식 배포 경로에서 먼저 설치해 주세요.
+Unity 2022.3 Built-in 프로젝트에서 아래 필수 패키지를 먼저 설치하세요.
 
-### 1. Unity 2022.3 Built-in Render Pipeline
+| 패키지 | 설치 방법 | 출처 |
+| --- | --- | --- |
+| Tri-Inspector 1.15.1 (필수) | [현재 사용 버전의 Git URL](https://github.com/codewriter-packages/Tri-Inspector.git#d75c4dac2e449bc19b5313ce741bd496fca7c123)을 **링크 주소 복사**한 뒤 Package Manager의 `+ > Add package from git URL...`에 붙여넣습니다. | [CodeWriter](https://github.com/codewriter-packages/Tri-Inspector) |
+| VRC Light Volumes (필수) | VCC에서 `VRC Light Volumes`를 설치합니다. 이 프로젝트에서 사용한 버전은 `2.1.3`입니다. | [RED_SIM](https://github.com/REDSIM/VRCLightVolumes) |
 
-- Unity **2022.3.x** Built-in Render Pipeline 프로젝트가 필요합니다(VRChat 월드 제작 표준 `2022.3.22f1` 권장).
-- URP / HDRP는 지원하지 않습니다.
-
-### 2. Tri-Inspector 1.x (필수 — 에디터 UI)
-
-`8-Slice Impostor Studio` 에디터 창은 **Tri-Inspector 1.x**(`com.codewriter.triinspector`)를 사용합니다. (`2.x`가 아닌 **`1.x.x`** 브랜치를 설치해야 합니다.)
-
-- **Unity Package Manager UI**: `Window > Package Manager > + > Add package from git URL...`
-  ```text
-  https://github.com/codewriter-packages/Tri-Inspector.git#1.x.x
-  ```
-- **참고 (Unity Localization 미사용 프로젝트)**: 프로젝트에 `com.unity.localization`이 없고 불필요한 설치를 피하려면 공식 스텁 패키지를 함께 추가할 수 있습니다.
-  ```text
-  https://github.com/codewriter-packages/Unity-Localization-Stub-for-Tri-Inspector.git
-  ```
-
-### 3. VRC Light Volumes (필수 — 셰이더)
-
-`Octahedral Impostor/8-Slice` 셰이더는 `Packages/red.sim.lightvolumes/Shaders/LightVolumes.cginc`를 직접 참조하므로 **VRC Light Volumes**(`red.sim.lightvolumes`) 설치가 필수입니다.
-
-- **방법 A — VRChat Creator Companion (VCC / VPM, 권장)**
-  1. [VRC Light Volumes VPM Listing](https://redsim.github.io/vpmlisting/)에서 **Add to VCC**를 클릭하거나, VCC의 `Settings > Packages > Add Repository`에 아래 URL을 등록합니다.
-     ```text
-     https://redsim.github.io/vpmlisting/index.json
-     ```
-  2. 프로젝트의 **Manage Project**에서 **VRC Light Volumes**를 설치합니다.
-- **방법 B — Unity Package Manager (UPM Git URL)**
-  ```text
-  https://github.com/REDSIM/VRCLightVolumes.git?path=/Packages/red.sim.lightvolumes
-  ```
-
-### 4. VRChat Worlds SDK, UdonSharp & Unity UI (선택)
-
-- 기본 베이크·LOD 프리팹·청크 병합·셰이더 기능만 사용할 때는 필수 사항이 아닙니다.
-- 선택 샘플인 **`Udon Controllers`**(`ImpostorQualityController`, `ImpostorEnvironmentSync`)를 임포트해 사용하려면 VRChat Worlds SDK(`com.vrchat.worlds`, UdonSharp 포함)와 Unity UI(`com.unity.ugui`)가 미리 설치되어 있어야 합니다.
+`Udon Controllers` 샘플을 사용할 때만 VRChat Worlds SDK(UdonSharp 포함)와 Unity UI가 추가로 필요합니다.
 
 ---
 
@@ -116,7 +84,7 @@ Unity 2022.3 Built-in Render Pipeline 및 VRChat 월드를 위한 **8-Slice Octa
 ```json
 {
   "dependencies": {
-    "com.codewriter.triinspector": "https://github.com/codewriter-packages/Tri-Inspector.git#1.x.x",
+    "com.codewriter.triinspector": "https://github.com/codewriter-packages/Tri-Inspector.git#d75c4dac2e449bc19b5313ce741bd496fca7c123",
     "com.lunar1008.octahedral-impostor": "https://github.com/Lunar1008/VRC_OctahedralImpostor.git#v1.0.0"
   }
 }
