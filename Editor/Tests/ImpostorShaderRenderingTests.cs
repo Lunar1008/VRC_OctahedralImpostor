@@ -417,6 +417,15 @@ namespace ImpostorSystem.Tests
             }
         }
 
+        [Test]
+        public void SnowFoliageShaderCompilesWithoutErrors()
+        {
+            Shader shader = Shader.Find(OctahedralImpostorBaker.SnowFoliageShaderName);
+            Assert.IsNotNull(shader);
+            Assert.IsFalse(ShaderUtil.ShaderHasError(shader),
+                string.Join("\n", ShaderUtil.GetShaderMessages(shader).Select(m => m.message)));
+        }
+
         private Texture2D CreateSolidTexture(int width, int height, Color color, bool linear, FilterMode filter)
         {
             var texture = Track(new Texture2D(width, height, TextureFormat.RGBA32, false, linear)

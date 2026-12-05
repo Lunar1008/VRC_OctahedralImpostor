@@ -367,6 +367,43 @@ namespace ImpostorSystem.Tests
             }
         }
 
+        [TestCase(0f, false)]
+        [TestCase(1f, true)]
+        public void SnowFoliageSourceBakesItsSnowOntoUpwardFacingSurfaces(float snowAmount, bool expectSnow)
+        {
+            var leaf = new Material(Shader.Find(OctahedralImpostorBaker.SnowFoliageShaderName)) { color = Color.red };
+            leaf.SetFloat("_SnowAmount", snowAmount);
+            leaf.SetFloat("_SnowSharpness", 16f);
+            leaf.SetColor("_SnowColor", Color.blue);
+            AssetDatabase.CreateAsset(leaf, root + "/SnowLeaf.mat");
+
+            var source = new GameObject("SnowTree");
+            GameObject quad = GameObject.CreatePrimitive(PrimitiveType.Quad);
+            quad.transform.SetParent(source.transform, false);
+            quad.transform.localRotation = Quaternion.Euler(90f, 0f, 0f); // The quad faces straight up.
+            quad.GetComponent<MeshRenderer>().sharedMaterial = leaf;
+            GameObject prefab = PrefabUtility.SaveAsPrefabAsset(source, root + "/SnowTree.prefab");
+            Object.DestroyImmediate(source);
+
+            BakeResult result = OctahedralImpostorBaker.Bake(prefab, Settings(2));
+            Assert.IsTrue(result.success, result.message);
+
+            var atlas = new Texture2D(2, 2);
+            try
+            {
+                Assert.IsTrue(atlas.LoadImage(File.ReadAllBytes(result.albedoAlphaPath)));
+                Color32[] covered = atlas.GetPixels32().Where(pixel => pixel.a >= 128).ToArray();
+                Assert.IsNotEmpty(covered);
+                Assert.IsTrue(covered.All(pixel => pixel.b > pixel.r == expectSnow), expectSnow
+                    ? "The upward-facing surface was baked without the source material's snow."
+                    : "Snow appeared in the bake although the source material has no snow.");
+            }
+            finally
+            {
+                Object.DestroyImmediate(atlas);
+            }
+        }
+
         private BakeSettings Settings(int gridSize)
         {
             BakeSettings settings = BakeSettings.Default;

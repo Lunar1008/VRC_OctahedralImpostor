@@ -15,6 +15,9 @@ Shader "Hidden/ImpostorSystem/Capture"
         _ImpostorViewDir ("Capture Direction (Root Space)", Vector) = (0, 1, 0, 0)
         _SphericalNormalBlend ("Spherical Normal Blend", Range(0, 1)) = 0.35
         _CaptureMode ("Capture Mode (0 Albedo, 1 Normal Depth AO, 2 Mask)", Float) = 0
+        _SnowAmount ("Snow Amount", Range(0, 1)) = 0
+        _SnowColor ("Snow Color", Color) = (0.92, 0.95, 1, 1)
+        _SnowSharpness ("Snow Sharpness", Range(1, 16)) = 6
     }
 
     SubShader
@@ -35,6 +38,7 @@ Shader "Hidden/ImpostorSystem/Capture"
 
             #include "UnityCG.cginc"
             #include "../ImpostorOctahedralCommon.cginc"
+            #include "../ImpostorSnow.cginc"
 
             sampler2D _MainTex;
             float4 _MainTex_ST;
@@ -51,6 +55,9 @@ Shader "Hidden/ImpostorSystem/Capture"
             float _SphericalNormalBlend;
             float _CaptureMode;
             float4x4 _ImpostorRootInvMatrix;
+            half _SnowAmount;
+            half4 _SnowColor;
+            half _SnowSharpness;
 
             struct appdata
             {
@@ -86,22 +93,35 @@ Shader "Hidden/ImpostorSystem/Capture"
                 return o;
             }
 
+            float3 SurfaceWorldNormal(v2f i, float facing)
+            {
+                float3 normal = SafeNormalize(i.worldNormal);
+                float3 tangent = SafeNormalize(i.worldTangent.xyz);
+                float3 bitangent = cross(normal, tangent) * i.worldTangent.w;
+                float3 tangentNormal = UnpackNormalWithScale(tex2D(_BumpMap, i.uv.zw), _BumpScale);
+                float3 worldNormal = SafeNormalize(tangent * tangentNormal.x + bitangent * tangentNormal.y + normal * tangentNormal.z);
+                return worldNormal * (facing > 0.0 ? 1.0 : -1.0);
+            }
+
             float4 frag(v2f i, float facing : VFACE) : SV_Target
             {
                 half4 albedo = tex2D(_MainTex, i.uv.xy) * _Color;
                 clip(albedo.a - _Cutoff);
 
                 if (_CaptureMode < 0.5)
+                {
+                    // Snow uses the tree's own up axis; placed trees only rotate around Y, so it matches world up at runtime.
+                    if (_SnowAmount > 0.0)
+                    {
+                        float3 snowNormal = SafeNormalize(mul((float3x3)_ImpostorRootInvMatrix, SurfaceWorldNormal(i, facing)));
+                        albedo.rgb = ImpostorApplySnow(albedo.rgb, snowNormal.y, _SnowAmount, _SnowSharpness, _SnowColor.rgb);
+                    }
                     return float4(albedo.rgb, 1.0);
+                }
 
                 if (_CaptureMode < 1.5)
                 {
-                    float3 normal = SafeNormalize(i.worldNormal);
-                    float3 tangent = SafeNormalize(i.worldTangent.xyz);
-                    float3 bitangent = cross(normal, tangent) * i.worldTangent.w;
-                    float3 tangentNormal = UnpackNormalWithScale(tex2D(_BumpMap, i.uv.zw), _BumpScale);
-                    float3 worldNormal = SafeNormalize(tangent * tangentNormal.x + bitangent * tangentNormal.y + normal * tangentNormal.z);
-                    worldNormal *= facing > 0.0 ? 1.0 : -1.0;
+                    float3 worldNormal = SurfaceWorldNormal(i, facing);
 
                     float3 rootPos = mul(_ImpostorRootInvMatrix, float4(i.worldPos, 1.0)).xyz;
                     float3 rootNormal = SafeNormalize(mul((float3x3)_ImpostorRootInvMatrix, worldNormal));

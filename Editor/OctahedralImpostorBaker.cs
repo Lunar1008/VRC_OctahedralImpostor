@@ -15,6 +15,7 @@ namespace ImpostorSystem.Editor
     {
         public const string CaptureShaderName = "Hidden/ImpostorSystem/Capture";
         public const string OutputShaderName = "Octahedral Impostor/8-Slice";
+        public const string SnowFoliageShaderName = "Octahedral Impostor/Snow Foliage";
 
         public const int LutHeight = 15;
         public const int EightSliceCount = 8;
@@ -633,6 +634,13 @@ namespace ImpostorSystem.Editor
                 CopyTextureWithTransform(source, bumpProperty, material, "_BumpMap");
             material.SetFloat("_BumpScale", bumpScale);
             material.SetFloat("_Translucency", translucency);
+            // Snow Foliage computes its snow in the shader, so the capture repeats it to keep the impostor identical.
+            if (source.shader.name == SnowFoliageShaderName)
+            {
+                material.SetFloat("_SnowAmount", source.GetFloat("_SnowAmount"));
+                material.SetFloat("_SnowSharpness", source.GetFloat("_SnowSharpness"));
+                material.SetColor("_SnowColor", source.GetColor("_SnowColor"));
+            }
             material.SetFloat("_SphericalNormalBlend", settings.sphericalNormalBlend);
             material.SetVector("_ImpostorBoundsCenter", boundsCenter);
             material.SetVector("_BoundsCenter", boundsCenter);

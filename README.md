@@ -21,8 +21,9 @@ Unity 2022.3 Built-in Render Pipeline 및 VRChat 월드를 위한 **Octahedral I
    - [2. LOD 프리팹](#2-lod-프리팹)
    - [3. 청크 병합](#3-청크-병합)
    - [베이스 메시 및 출력 경로 요약](#베이스-메시-및-출력-경로-요약)
-7. [셰이더 주요 옵션](#셰이더-주요-옵션)
-8. [라이선스](#라이선스)
+7. [눈 덮인 나무 베이크 (Snow Foliage)](#눈-덮인-나무-베이크-snow-foliage)
+8. [셰이더 주요 옵션](#셰이더-주요-옵션)
+9. [라이선스](#라이선스)
 
 ---
 
@@ -282,6 +283,20 @@ Tools > Octahedral Impostor > 8-Slice Impostor Studio
 | LOD 전용 메시·머티리얼 | `<출력프리팹경로>_Generated/` | `<출력프리팹명>_Impostor{8,4,2,1}Slice.asset` 및 `.mat` (프리팹별 전용) |
 | 청크 병합 에셋 | `Assets/ImpostorSystem/Chunks/` | `<루트명>_Chunk_<X>_<Z>.asset`, `_Chunk.mat`, `_Chunks.asset`(매니페스트) |
 | 공용 베이스 메시 (선택) | `Assets/ImpostorSystem/Meshes/Impostor_{8,4,2,1}Slice.asset` | `1. 베이크 > 세부 베이크 설정 > 베이스 메시 재생성`으로 생성·갱신하는 공용 빌보드 메시 |
+
+---
+
+## 눈 덮인 나무 베이크 (Snow Foliage)
+
+가지 윗면에 쌓인 눈을 근거리 3D 나무와 임포스터에 똑같이 넣으려면 원본 프리팹의 잎·줄기 머티리얼을 `Octahedral Impostor/Snow Foliage` 셰이더로 바꾼 뒤 베이크합니다.
+
+- `Snow Foliage`는 Built-in Standard 라이팅을 쓰는 알파 테스트 셰이더입니다. `_MainTex`, `_Color`, `_Cutoff`, `_BumpMap`, `_MetallicGlossMap`(R 메탈릭, A 스무스니스), `_OcclusionMap`을 Standard와 같은 뜻으로 받고 GPU Instancing과 LOD 크로스페이드 디더를 지원합니다.
+- 눈은 노멀맵을 적용한 표면 노멀의 위쪽 성분으로 정합니다. 마스크는 `saturate((normal.y - (1 - _SnowAmount)) * _SnowSharpness)`이며 이 비율로 알베도를 `_SnowColor`와 섞습니다.
+  - `_SnowAmount`(기본 `0`)가 0이면 눈이 없고 1이면 수평보다 위를 향한 면 전체에 눈이 생깁니다.
+  - `_SnowSharpness`(기본 `6`)가 클수록 눈 경계가 또렷해집니다.
+  - `_SnowColor`(기본 `(0.92, 0.95, 1.0)`)는 눈 색입니다.
+- 원본 머티리얼이 `Snow Foliage`이면 캡처 셰이더가 같은 식으로 눈을 알베도 아틀라스에 굽습니다. 캡처는 프리팹 루트의 위쪽 축을 쓰므로, 씬에는 Y축 회전과 양수 균일 스케일로만 배치해야 근거리와 원거리의 눈 위치가 일치합니다.
+- 다른 셰이더를 쓰는 머티리얼은 이전과 같은 결과로 베이크됩니다. 눈 값을 바꾼 수종은 다시 베이크하세요.
 
 ---
 
