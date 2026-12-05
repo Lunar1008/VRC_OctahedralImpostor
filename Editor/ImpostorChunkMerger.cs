@@ -123,13 +123,23 @@ namespace ImpostorSystem.EditorTools
         const float TransformTolerance = 1e-3f;
         const int MaxListedProblems = 10;
 
-        static readonly Vector2[] Corners =
+        public static bool NeedsChunkRemerge(GameObject mergedRoot, Material baseMaterial)
         {
-            new Vector2(0f, 0f),
-            new Vector2(1f, 0f),
-            new Vector2(0f, 1f),
-            new Vector2(1f, 1f)
-        };
+            if (mergedRoot == null) return false;
+            bool radial = ImpostorMaterialContract.GetBakedTopology(baseMaterial) == SilhouetteTopology.Radial16Fan;
+            if (mergedRoot.transform.childCount == 0) return true;
+            foreach (Transform chunk in mergedRoot.transform)
+            {
+                if (!chunk.TryGetComponent<MeshFilter>(out var filter) || !chunk.TryGetComponent<MeshRenderer>(out var renderer))
+                    return true;
+                Mesh mesh = filter.sharedMesh;
+                if (mesh == null || mesh.subMeshCount != 1 || mesh.vertexCount == 0 ||
+                    (long)mesh.vertexCount * (TrianglesPerTree * 3) != (long)mesh.GetIndexCount(0) * (radial ? 17 : VerticesPerTree) ||
+                    !ImpostorMaterialContract.MatchesBake(renderer.sharedMaterial, baseMaterial))
+                    return true;
+            }
+            return false;
+        }
 
         struct TreeSample
         {
@@ -562,6 +572,12 @@ namespace ImpostorSystem.EditorTools
             {
                 EnsureFolder(output.folder);
                 Material chunkMaterial = EnsureChunkMaterial(baseMaterial, output.MaterialPath);
+                Vector4[] layout;
+                int[] indices;
+                if (ImpostorMaterialContract.GetBakedTopology(baseMaterial) == SilhouetteTopology.Radial16Fan)
+                    ImpostorMeshGenerator.FanLayout(Slices, out layout, out indices);
+                else
+                    ImpostorMeshGenerator.StripLayout(Slices, out layout, out indices);
                 GameObject root = PrepareRoot(output);
 
                 var stats = new ChunkMergeStats();
@@ -570,7 +586,7 @@ namespace ImpostorSystem.EditorTools
                 {
                     List<TreeSample> bucket = groups[key];
                     var origin = new Vector3(key.x * settings.chunkSize, 0f, key.y * settings.chunkSize);
-                    Mesh mesh = BuildChunkMesh(bucket, origin, boundsCenter, radius, settings.colorVariationSeed, out long bytes);
+                    Mesh mesh = BuildChunkMesh(bucket, origin, boundsCenter, radius, settings.colorVariationSeed, layout, indices, out long bytes);
                     Mesh savedMesh = SaveMeshAsset(mesh, output.MeshPath(key));
                     meshes.Add(savedMesh);
 
@@ -591,7 +607,7 @@ namespace ImpostorSystem.EditorTools
 
                     stats.trees += bucket.Count;
                     stats.chunks++;
-                    stats.vertices += bucket.Count * VerticesPerTree;
+                    stats.vertices += savedMesh.vertexCount;
                     stats.triangles += bucket.Count * TrianglesPerTree;
                     stats.meshBytes += bytes;
                 }
@@ -711,9 +727,10 @@ namespace ImpostorSystem.EditorTools
             EditorUtility.SetDirty(manifest);
         }
 
-        static Mesh BuildChunkMesh(List<TreeSample> trees, Vector3 origin, Vector3 boundsCenter, float radius, int colorSeed, out long bytes)
+        static Mesh BuildChunkMesh(List<TreeSample> trees, Vector3 origin, Vector3 boundsCenter, float radius, int colorSeed,
+            Vector4[] layout, int[] indices, out long bytes)
         {
-            int vertexCount = trees.Count * VerticesPerTree;
+            int vertexCount = trees.Count * layout.Length;
             int triangleCount = trees.Count * TrianglesPerTree;
             bool wide = vertexCount > 65535;
 
@@ -739,29 +756,19 @@ namespace ImpostorSystem.EditorTools
                 max = Vector3.Max(max, treeCenter + halfSize);
 
                 float colorVariation = Hash01(tree.worldPosition, colorSeed);
-                int vertexBase = treeIndex * VerticesPerTree;
+                int vertexBase = treeIndex * layout.Length;
                 int triangleBase = treeIndex * TrianglesPerTree * 3;
 
-                for (int slice = 0; slice < Slices; slice++)
+                for (int i = 0; i < layout.Length; i++)
                 {
-                    for (int corner = 0; corner < Corners.Length; corner++)
-                    {
-                        int index = vertexBase + slice * Corners.Length + corner;
-                        vertices[index] = pivot;
-                        uv0[index] = new Vector4(Corners[corner].x, Corners[corner].y, slice, 8f);
-                        uv1[index] = new Vector4(pivot.x, pivot.y, pivot.z, tree.scale);
-                        uv2[index] = new Vector4(tree.yawRadians, colorVariation, 0f, 0f);
-                    }
-
-                    int sliceVertex = vertexBase + slice * Corners.Length;
-                    int triangle = triangleBase + slice * 6;
-                    triangles[triangle + 0] = sliceVertex + 0;
-                    triangles[triangle + 1] = sliceVertex + 1;
-                    triangles[triangle + 2] = sliceVertex + 2;
-                    triangles[triangle + 3] = sliceVertex + 2;
-                    triangles[triangle + 4] = sliceVertex + 1;
-                    triangles[triangle + 5] = sliceVertex + 3;
+                    int index = vertexBase + i;
+                    vertices[index] = pivot;
+                    uv0[index] = layout[i];
+                    uv1[index] = new Vector4(pivot.x, pivot.y, pivot.z, tree.scale);
+                    uv2[index] = new Vector4(tree.yawRadians, colorVariation, 0f, 0f);
                 }
+                for (int i = 0; i < indices.Length; i++)
+                    triangles[triangleBase + i] = vertexBase + indices[i];
             }
 
             Vector3 center = (min + max) * 0.5f;
@@ -816,6 +823,7 @@ namespace ImpostorSystem.EditorTools
             }
 
             material.SetFloat("_ChunkMode", 1f);
+            ImpostorMaterialContract.StampOutput(material, baseMaterial);
             material.SetFloat("_FixedSliceLevel", 0f);
             material.EnableKeyword(ChunkKeyword);
             material.enableInstancing = true;

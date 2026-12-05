@@ -51,12 +51,25 @@ namespace ImpostorSystem.Editor
             mesh.Clear();
             mesh.name = GetMeshName(sliceCount);
 
-            int vertexCount = sliceCount * 4;
-            var vertices = new Vector3[vertexCount];
-            var normals = new Vector3[vertexCount];
-            var uv0 = new List<Vector4>(vertexCount);
-            var triangles = new int[sliceCount * 6];
+            StripLayout(sliceCount, out Vector4[] uv0, out int[] triangles);
+            var vertices = new Vector3[uv0.Length];
+            var normals = new Vector3[uv0.Length];
+            for (int i = 0; i < vertices.Length; i++)
+            {
+                vertices[i] = new Vector3(uv0[i].x - 0.5f, uv0[i].y - 0.5f);
+                normals[i] = Vector3.forward;
+            }
+            mesh.SetVertices(vertices);
+            mesh.SetNormals(normals);
+            mesh.SetUVs(0, uv0);
+            mesh.SetTriangles(triangles, 0, false);
+            mesh.bounds = new Bounds(Vector3.zero, Vector3.one * 2f);
+        }
 
+        internal static void StripLayout(int sliceCount, out Vector4[] uv0, out int[] triangles)
+        {
+            uv0 = new Vector4[sliceCount * 4];
+            triangles = new int[sliceCount * 6];
             int vertex = 0;
             int index = 0;
             for (int slice = 0; slice < sliceCount; slice++)
@@ -65,21 +78,13 @@ namespace ImpostorSystem.Editor
                 for (int corner = 0; corner < QuadCorners.Length; corner++)
                 {
                     Vector2 position = QuadCorners[corner];
-                    vertices[vertex] = new Vector3(position.x, position.y, 0f);
-                    normals[vertex] = Vector3.forward;
-                    uv0.Add(new Vector4(position.x + 0.5f, position.y + 0.5f, slice, sliceCount));
-                    vertex++;
+                    uv0[vertex++] = new Vector4(position.x + 0.5f, position.y + 0.5f, slice, sliceCount);
                 }
 
                 foreach (int quadIndex in QuadIndices)
                     triangles[index++] = baseVertex + quadIndex;
             }
 
-            mesh.SetVertices(vertices);
-            mesh.SetNormals(normals);
-            mesh.SetUVs(0, uv0);
-            mesh.SetTriangles(triangles, 0, false);
-            mesh.bounds = new Bounds(Vector3.zero, Vector3.one * 2f);
         }
 
         public static Mesh EnsureSharedMesh(int sliceCount) => EnsureSharedMesh(MeshFolder, sliceCount);
@@ -214,6 +219,34 @@ namespace ImpostorSystem.Editor
         public static void WriteSpeciesMesh(Mesh mesh, int sliceCount, Vector3 boundsCenter, float radius)
         {
             WriteMesh(mesh, sliceCount);
+            mesh.bounds = MakeSpeciesBounds(boundsCenter, radius);
+        }
+
+        internal static void FanLayout(int quality, out Vector4[] uv, out int[] indices)
+        {
+            int count = quality * 2;
+            uv = new Vector4[count + 1];
+            indices = new int[count * 3];
+            uv[0] = new Vector4(0.5f, 0.5f, -1f, quality);
+            for (int i = 0; i < count; i++)
+            {
+                float angle = Mathf.PI * (0.25f + 2f * i / count);
+                uv[i + 1] = new Vector4(0.5f + 0.5f * Mathf.Cos(angle), 0.5f + 0.5f * Mathf.Sin(angle), i, quality);
+                indices[i * 3 + 1] = i + 1;
+                indices[i * 3 + 2] = 1 + (i + 1) % count;
+            }
+        }
+
+        internal static void WriteFanMesh(Mesh mesh, int quality, Vector3 boundsCenter, float radius)
+        {
+            FanLayout(quality, out Vector4[] uv, out int[] indices);
+            var verts = new Vector3[uv.Length];
+            for (int i = 0; i < verts.Length; i++)
+                verts[i] = new Vector3(uv[i].x - 0.5f, uv[i].y - 0.5f);
+            mesh.Clear();
+            mesh.vertices = verts;
+            mesh.SetUVs(0, uv);
+            mesh.SetTriangles(indices, 0, false);
             mesh.bounds = MakeSpeciesBounds(boundsCenter, radius);
         }
 

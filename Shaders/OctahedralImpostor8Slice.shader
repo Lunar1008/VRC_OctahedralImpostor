@@ -8,6 +8,8 @@ Shader "Octahedral Impostor/8-Slice"
         [Toggle(_USE_MASK_ATLAS)] _UseMaskAtlas ("Use Mask Atlas", Float) = 0
         [NoScaleOffset] _MaskAtlas ("Mask Atlas (R Smoothness, G Translucency)", 2D) = "white" {}
         [NoScaleOffset] _SliceBoundsLUT ("Slice Bounds LUT", 2D) = "black" {}
+        [HideInInspector] _RadialTopology ("방사형 외곽선 사용", Float) = 0
+        [HideInInspector] _RadialOutline ("방사형 외곽선", 2D) = "black" {}
         _GridSize ("Grid Size", Float) = 12
         _LowerHemisphereAngle ("Lower Hemisphere Angle (deg)", Range(0, 80)) = 0
         _ImpostorRadius ("Impostor Radius", Float) = 1
@@ -15,6 +17,7 @@ Shader "Octahedral Impostor/8-Slice"
         [HideInInspector] _ImpostorBoundsCenter ("Bake Bounds Center", Vector) = (0, 0, 0, 0)
         [HideInInspector] _AlphaCutoff ("Bake Alpha Cutoff", Float) = 0.5
         [HideInInspector] _SphericalNormalBlend ("Bake Spherical Normal Blend", Float) = 0.35
+        [HideInInspector] _BoundsPaddingPixels ("Bake Bounds Padding (px)", Float) = -1
 
         [Header(Surface)]
         _Color ("Color", Color) = (1, 1, 1, 1)
@@ -77,6 +80,8 @@ Shader "Octahedral Impostor/8-Slice"
         sampler2D _NormalDepthAOAtlas;
         sampler2D _MaskAtlas;
         sampler2D _SliceBoundsLUT;
+        sampler2D _RadialOutline;
+        float _RadialTopology;
 
         float _GridSize;
         float _LowerHemisphereAngle;
@@ -390,6 +395,8 @@ Shader "Octahedral Impostor/8-Slice"
             return float3(dot(hitTimesDenom, right), dot(hitTimesDenom, up), denom * 2.0 * radius);
         }
 
+        #include "ImpostorRadial.cginc"
+
         // depthShift moves the billboard toward the viewer by depthShift * radius while keeping its screen footprint,
         // so per-pixel depth offsets only ever push depth away from the viewer.
         ImpostorVertex ImpostorBuildVertex(appdata_impostor v, ImpostorViewer viewer, float depthShift)
@@ -431,19 +438,31 @@ Shader "Octahedral Impostor/8-Slice"
                 sliceCount = ImpostorViewSliceCount(v.texcoord.w, heightPx);
             }
 
-            float row = ImpostorLutRowBase(sliceCount) + slice;
-            float4 bounds = ImpostorUnionBounds3(
-                SampleSliceBoundsLUT(_SliceBoundsLUT, grid, cell0, row),
-                SampleSliceBoundsLUT(_SliceBoundsLUT, grid, cell1, row),
-                SampleSliceBoundsLUT(_SliceBoundsLUT, grid, cell2, row));
-            bounds = ImpostorRelaxBoundsTowardZenith(bounds, viewDir.y);
-            bool visible = slice < sliceCount && !ImpostorBoundsEmpty(bounds) && fade > 0.0;
-
             float3 billboardRight, billboardUp;
             GetCaptureBasis(viewDir, billboardRight, billboardUp);
-            float2 tileUV = float2(
-                lerp(bounds.x, bounds.y, v.texcoord.x),
-                (slice + lerp(bounds.z, bounds.w, v.texcoord.y)) / sliceCount);
+            bool visible = fade > 0.0;
+            float2 tileUV;
+            // Shared strip meshes have only UV corners; the fan hub and every rim vertex have a fractional coordinate.
+            bool fanVertex = any(frac(v.texcoord.xy) != 0.0);
+            UNITY_BRANCH if (_RadialTopology > 0.5 && (fanVertex || v.texcoord.w < 1.5))
+            {
+                if (viewer.lightPass) sliceCount = 1.0;
+                tileUV = v.texcoord.w < 1.5 ? v.texcoord.xy :
+                    0.5 + 0.5 * ImpostorFanPoint(tree, v.texcoord, sliceCount, grid, minY, cell0, cell1, cell2,
+                        radius, viewer, viewerDistance, viewDir, billboardRight, billboardUp, centerWS, depthShift);
+            }
+            else
+            {
+                float row = ImpostorLutRowBase(sliceCount) + slice;
+                float4 bounds = ImpostorUnionBounds3(
+                    SampleSliceBoundsLUT(_SliceBoundsLUT, grid, cell0, row),
+                    SampleSliceBoundsLUT(_SliceBoundsLUT, grid, cell1, row),
+                    SampleSliceBoundsLUT(_SliceBoundsLUT, grid, cell2, row));
+                bounds = ImpostorRelaxBoundsTowardZenith(bounds, viewDir.y);
+                visible = visible && slice < sliceCount && !ImpostorBoundsEmpty(bounds);
+                tileUV = float2(lerp(bounds.x, bounds.y, v.texcoord.x),
+                    (slice + lerp(bounds.z, bounds.w, v.texcoord.y)) / sliceCount);
+            }
             // Collapsed slices put all four corners on one point: zero-area triangles are never rasterized.
             float3 planePoint = visible
                 ? (billboardRight * (tileUV.x * 2.0 - 1.0) + billboardUp * (tileUV.y * 2.0 - 1.0)) * radius

@@ -377,6 +377,33 @@ namespace ImpostorSystem.Tests
             return settings;
         }
 
+        [Test]
+        public void ForeignOutlineAndFailedOutlineImportLeaveTheLastBakeIntact()
+        {
+            var prefab = CreateSourcePrefab("Source", "Tree", CreateSourceMaterial("Leaf"));
+            var settings = Settings(2);
+            var first = OctahedralImpostorBaker.Bake(prefab, settings);
+            Assert.IsTrue(first.success, first.message);
+            var snapshot = SnapshotOutputs(first);
+            string path = Path.GetDirectoryName(first.materialPath).Replace('\\', '/') + "/RadialOutline.png";
+            AssetDatabase.CopyAsset(first.sliceBoundsLutPath, path);
+            byte[] foreign = File.ReadAllBytes(path);
+            settings.topology = SilhouetteTopology.Radial16Fan;
+            Assert.IsFalse(OctahedralImpostorBaker.Bake(prefab, settings).success);
+            CollectionAssert.AreEqual(foreign, File.ReadAllBytes(path));
+            AssertUnchanged(snapshot);
+            AssetDatabase.DeleteAsset(path);
+
+            TextureImportHook.preprocess = (importer, assetPath) =>
+            {
+                if (assetPath == path) importer.filterMode = FilterMode.Bilinear;
+            };
+            LogAssert.Expect(LogType.Exception, new Regex("방사형 외곽선 형식"));
+            Assert.IsFalse(OctahedralImpostorBaker.Bake(prefab, settings).success);
+            AssertUnchanged(snapshot);
+            Assert.IsFalse(File.Exists(path));
+        }
+
         private Material CreateSourceMaterial(string name)
         {
             var material = new Material(Shader.Find("Standard"));

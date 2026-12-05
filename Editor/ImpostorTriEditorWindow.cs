@@ -1,10 +1,12 @@
 using System;
+using System.Collections.Generic;
 using TriInspector;
 using UnityEditor;
 using UnityEngine;
 
 [assembly: RegisterTriAttributeDrawer(typeof(ImpostorSystem.Editor.ImpostorMethodTooltipDrawer),
     TriDrawerOrder.Decorator)]
+[assembly: RegisterTriTypeProcessor(typeof(ImpostorSystem.Editor.ImpostorWindowStateProcessor), 5)]
 
 namespace ImpostorSystem.Editor
 {
@@ -122,6 +124,16 @@ namespace ImpostorSystem.Editor
         {
             _propertyTree?.RequestValidation();
             Repaint();
+        }
+    }
+
+    // Tri collects serialized fields up the hierarchy, so EditorWindow's own window state would be drawn as settings.
+    internal sealed class ImpostorWindowStateProcessor : TriTypeProcessor
+    {
+        public override void ProcessType(Type type, List<TriPropertyDefinition> properties)
+        {
+            if (typeof(ImpostorTriEditorWindow).IsAssignableFrom(type))
+                properties.RemoveAll(property => !typeof(ImpostorTriEditorWindow).IsAssignableFrom(property.OwnerType));
         }
     }
 

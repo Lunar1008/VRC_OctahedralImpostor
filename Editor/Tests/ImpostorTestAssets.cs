@@ -40,6 +40,24 @@ namespace ImpostorSystem.Tests
             openedScene = true;
         }
 
+        public GameObject CreateAsymmetricTree()
+        {
+            var bark = new Material(Shader.Find("Standard"));
+            AssetDatabase.CreateAsset(bark, Folder + "/Bark.mat");
+            var root = new GameObject("Tree");
+            var positions = new[] { new Vector3(0, 1, 0), new Vector3(-0.15f, 2.4f, 0), new Vector3(0.55f, 2, 0.28f) };
+            var scales = new[] { new Vector3(0.18f, 2, 0.24f), new Vector3(1.65f, 1.25f, 0.9f), new Vector3(0.9f, 0.7f, 0.7f) };
+            for (int i = 0; i < positions.Length; i++)
+            {
+                GameObject part = GameObject.CreatePrimitive(i == 0 ? PrimitiveType.Cube : PrimitiveType.Sphere);
+                part.transform.SetParent(root.transform, false);
+                part.transform.localPosition = positions[i];
+                part.transform.localScale = scales[i];
+                part.GetComponent<MeshRenderer>().sharedMaterial = bark;
+            }
+            return SavePrefab(root, "Tree");
+        }
+
         public GameObject SavePrefab(GameObject root, string path)
         {
             GameObject prefab = PrefabUtility.SaveAsPrefabAsset(root, Folder + "/" + path + ".prefab");

@@ -48,16 +48,19 @@ namespace ImpostorSystem.Editor
             public readonly string normal;
             public readonly string mask;
             public readonly string lut;
+            public readonly string outline;
+            public string OutlineOwner => "OctahedralImpostor.RadialOutline:" + Path.GetFileName(folder);
             public readonly string material;
 
             // File names are fixed so renaming the source prefab keeps reusing the same assets (and their GUIDs).
-            public OutputPaths(string folder, bool hasMask)
+            public OutputPaths(string folder, bool hasMask, bool radial)
             {
                 this.folder = folder;
                 albedo = folder + "/AlbedoAlpha.png";
                 normal = folder + "/NormalDepthAO.png";
                 mask = hasMask ? folder + "/Mask.png" : string.Empty;
                 lut = folder + "/SliceBoundsLUT.png";
+                outline = radial ? folder + "/RadialOutline.png" : string.Empty;
                 material = folder + "/Impostor.mat";
             }
 
@@ -68,6 +71,8 @@ namespace ImpostorSystem.Editor
                 if (!string.IsNullOrEmpty(mask))
                     yield return mask;
                 yield return lut;
+                if (!string.IsNullOrEmpty(outline))
+                    yield return outline;
                 yield return material;
             }
         }
@@ -201,6 +206,7 @@ namespace ImpostorSystem.Editor
                 if (current.shader != model.shader)
                     current.shader = model.shader;
                 current.CopyPropertiesFromMaterial(model);
+                current.SetOverrideTag(ImpostorMaterialContract.RevisionTag, model.GetTag(ImpostorMaterialContract.RevisionTag, false));
                 EditorUtility.ClearDirty(current);
                 VerifySavedMaterial(assetPath, model);
             }
@@ -237,7 +243,8 @@ namespace ImpostorSystem.Editor
 
             DateTime started = DateTime.UtcNow;
             string prefabName = prefab.name;
-            var paths = new OutputPaths(settings.outputFolder + "/" + sourceGuid, settings.bakeMaskAtlas);
+            var paths = new OutputPaths(settings.outputFolder + "/" + sourceGuid, settings.bakeMaskAtlas,
+                settings.topology == SilhouetteTopology.Radial16Fan);
             string blockedOutput = FindBlockedOutput(paths);
             if (blockedOutput != null)
                 return BakeResult.Failure(blockedOutput);
@@ -305,9 +312,11 @@ namespace ImpostorSystem.Editor
                 BakeStats stats = ComputeSliceStats(albedoPixels, grid, tileSize, atlasSize, settings.boundsPaddingPixels, out Color32[] lutEntries);
                 int lutWidth = viewCount;
                 byte[] lutPng = EncodePng(lutEntries, lutWidth, true);
+                byte[] outlinePng = paths.outline == string.Empty ? null :
+                    EncodePng(ImpostorRadialOutline.Build(albedoPixels, grid, tileSize, settings.boundsPaddingPixels), lutWidth, true);
 
                 EditorUtility.DisplayProgressBar("Octahedral Impostor", "Writing assets", 0.85f);
-                CommitOutputs(paths, outputShader, settings, boundsCenter, radius, albedoPng, normalPng, maskPng, lutPng, lutWidth);
+                CommitOutputs(paths, outputShader, settings, boundsCenter, radius, albedoPng, normalPng, maskPng, lutPng, outlinePng, lutWidth);
 
                 var result = new BakeResult
                 {
@@ -319,6 +328,7 @@ namespace ImpostorSystem.Editor
                     normalDepthAoPath = paths.normal,
                     maskPath = paths.mask,
                     sliceBoundsLutPath = paths.lut,
+                    radialOutlinePath = paths.outline,
                     materialPath = paths.material,
                     gridSize = grid,
                     lowerHemisphereAngle = settings.EffectiveLowerHemisphereAngle,
@@ -1068,6 +1078,10 @@ namespace ImpostorSystem.Editor
 
         private static string FindBlockedOutput(OutputPaths paths)
         {
+            if (paths.outline != string.Empty && ImpostorAssetPaths.IsOccupied(paths.outline) &&
+                AssetImporter.GetAtPath(paths.outline)?.userData != paths.OutlineOwner)
+                return "외곽선 경로에 다른 에셋이 있습니다.";
+
             if (File.Exists(Path.GetFullPath(paths.material)))
             {
                 Type occupant = AssetDatabase.GetMainAssetTypeAtPath(paths.material);
@@ -1116,13 +1130,16 @@ namespace ImpostorSystem.Editor
             byte[] normalPng,
             byte[] maskPng,
             byte[] lutPng,
+            byte[] outlinePng,
             int lutWidth)
         {
             var transaction = new OutputTransaction();
             try
             {
                 transaction.EnsureFolder(paths.folder);
-                ValidateStagedLut(paths, lutPng, lutWidth);
+                ValidateStagedLut(paths.lut, lutPng, lutWidth, LutHeight);
+                if (outlinePng != null)
+                    ValidateStagedLut(paths.outline, outlinePng, lutWidth, ImpostorRadialOutline.Rows);
 
                 transaction.WriteFile(paths.albedo, albedoPng);
                 ConfigureAlbedoImporter(paths.albedo, settings);
@@ -1145,7 +1162,16 @@ namespace ImpostorSystem.Editor
                 Texture2D lut = LoadImportedTexture(paths.lut);
                 ValidateLutImport(lut, lutWidth);
 
-                WriteMaterial(transaction, outputShader, paths.material, settings, boundsCenter, radius, albedo, normal, mask, lut);
+                Texture2D outline = null;
+                if (outlinePng != null)
+                {
+                    transaction.WriteFile(paths.outline, outlinePng, VerifyRestoredLut);
+                    GetTextureImporter(paths.outline).userData = paths.OutlineOwner;
+                    ConfigureLutImporter(paths.outline, lutWidth);
+                    outline = LoadImportedTexture(paths.outline);
+                    ValidateLutImport(outline, lutWidth, ImpostorRadialOutline.Rows);
+                }
+                WriteMaterial(transaction, outputShader, paths.material, settings, boundsCenter, radius, albedo, normal, mask, lut, outline);
             }
             catch (Exception exception)
             {
@@ -1163,19 +1189,20 @@ namespace ImpostorSystem.Editor
 
         // Import rules that would break the new LUT are caught here, before any existing output is rewritten (and so
         // re-imported under those rules). The staged copy keeps the output file name and folder for rules keyed on them.
-        private static void ValidateStagedLut(OutputPaths paths, byte[] lutPng, int lutWidth)
+        private static void ValidateStagedLut(string path, byte[] lutPng, int lutWidth, int rows)
         {
-            string stagingFolder = AssetDatabase.GUIDToAssetPath(AssetDatabase.CreateFolder(paths.folder, "LutStaging_" + Guid.NewGuid().ToString("N")));
+            string folder = path.Substring(0, path.LastIndexOf('/'));
+            string stagingFolder = AssetDatabase.GUIDToAssetPath(AssetDatabase.CreateFolder(folder, "LutStaging_" + Guid.NewGuid().ToString("N")));
             if (string.IsNullOrEmpty(stagingFolder))
-                throw new IOException("Could not create a LUT staging folder in " + paths.folder + ".");
+                throw new IOException("Could not create a LUT staging folder in " + folder + ".");
 
             try
             {
-                string stagedPath = stagingFolder + "/" + Path.GetFileName(paths.lut);
+                string stagedPath = stagingFolder + "/" + Path.GetFileName(path);
                 File.WriteAllBytes(Path.GetFullPath(stagedPath), lutPng);
                 AssetDatabase.ImportAsset(stagedPath, ImportAssetOptions.ForceUpdate);
                 ConfigureLutImporter(stagedPath, lutWidth);
-                ValidateLutImport(LoadImportedTexture(stagedPath), lutWidth);
+                ValidateLutImport(LoadImportedTexture(stagedPath), lutWidth, rows);
             }
             finally
             {
@@ -1191,7 +1218,8 @@ namespace ImpostorSystem.Editor
             {
                 if (!source.LoadImage(File.ReadAllBytes(Path.GetFullPath(assetPath))))
                     throw new InvalidOperationException("the restored file is not a readable PNG.");
-                ValidateLutImport(LoadImportedTexture(assetPath), source.width);
+                ValidateLutImport(LoadImportedTexture(assetPath), source.width,
+                    assetPath.EndsWith("/RadialOutline.png", StringComparison.Ordinal) ? ImpostorRadialOutline.Rows : LutHeight);
             }
             catch (InvalidOperationException exception)
             {
@@ -1205,8 +1233,8 @@ namespace ImpostorSystem.Editor
             }
         }
 
-        private static readonly string[] BakedTextureProperties = { "_AlbedoAlphaAtlas", "_NormalDepthAOAtlas", "_SliceBoundsLUT", "_MaskAtlas" };
-        private static readonly string[] BakedFloatProperties = { "_UseMaskAtlas", "_GridSize", "_LowerHemisphereAngle", "_ImpostorRadius", "_AlphaCutoff", "_SphericalNormalBlend", "_Cutoff" };
+        private static readonly string[] BakedTextureProperties = { "_AlbedoAlphaAtlas", "_NormalDepthAOAtlas", "_SliceBoundsLUT", "_MaskAtlas", "_RadialOutline" };
+        private static readonly string[] BakedFloatProperties = { "_UseMaskAtlas", "_GridSize", "_LowerHemisphereAngle", "_ImpostorRadius", "_AlphaCutoff", "_SphericalNormalBlend", "_Cutoff", "_RadialTopology", "_BoundsPaddingPixels" };
         private static readonly string[] BakedVectorProperties = { "_BoundsCenter", "_ImpostorBoundsCenter" };
 
         // Unity reports a failed material save only through the console, so the file on disk is read back and
@@ -1229,7 +1257,8 @@ namespace ImpostorSystem.Editor
 
         private static bool HasSameBakedState(Material a, Material b)
         {
-            if (a.shader != b.shader || a.IsKeywordEnabled("_USE_MASK_ATLAS") != b.IsKeywordEnabled("_USE_MASK_ATLAS"))
+            if (a.shader != b.shader || a.IsKeywordEnabled("_USE_MASK_ATLAS") != b.IsKeywordEnabled("_USE_MASK_ATLAS") ||
+                a.GetTag(ImpostorMaterialContract.RevisionTag, false) != b.GetTag(ImpostorMaterialContract.RevisionTag, false))
                 return false;
 
             foreach (string property in BakedTextureProperties)
@@ -1274,10 +1303,10 @@ namespace ImpostorSystem.Editor
         }
 
         // The shader decodes slice bounds from exact LUT texels; any compression, mip, filtering or sRGB conversion corrupts them.
-        private static void ValidateLutImport(Texture2D lut, int lutWidth)
+        private static void ValidateLutImport(Texture2D lut, int lutWidth, int rows = LutHeight)
         {
             if (lut.width == lutWidth &&
-                lut.height == LutHeight &&
+                lut.height == rows &&
                 lut.mipmapCount == 1 &&
                 lut.filterMode == FilterMode.Point &&
                 lut.graphicsFormat == GraphicsFormat.R8G8B8A8_UNorm)
@@ -1285,6 +1314,8 @@ namespace ImpostorSystem.Editor
                 return;
             }
 
+            if (rows == ImpostorRadialOutline.Rows)
+                throw new InvalidOperationException("방사형 외곽선 형식이 올바르지 않습니다.");
             throw new InvalidOperationException(string.Format(
                 "Slice bounds LUT imported as {0}x{1} {2} with {3} mip level(s) and {4} filtering; the impostor shader needs {5}x{6} R8G8B8A8_UNorm with 1 mip level and Point filtering.",
                 lut.width, lut.height, lut.graphicsFormat, lut.mipmapCount, lut.filterMode, lutWidth, LutHeight));
@@ -1392,7 +1423,7 @@ namespace ImpostorSystem.Editor
             Texture2D albedo,
             Texture2D normalDepthAo,
             Texture2D mask,
-            Texture2D sliceLut)
+            Texture2D sliceLut, Texture2D outline)
         {
             Material expected = null;
             Material material = AssetDatabase.LoadAssetAtPath<Material>(materialPath);
@@ -1408,7 +1439,7 @@ namespace ImpostorSystem.Editor
                     if (Mathf.Approximately(material.GetFloat("_Cutoff"), material.GetFloat("_AlphaCutoff")))
                         material.SetFloat("_Cutoff", settings.alphaCutoff);
 
-                    ApplyBakedProperties(material, settings, boundsCenter, radius, albedo, normalDepthAo, mask, sliceLut);
+                    ApplyBakedProperties(material, settings, boundsCenter, radius, albedo, normalDepthAo, mask, sliceLut, outline);
                     expected = new Material(material) { hideFlags = HideFlags.HideAndDontSave };
                     EditorUtility.SetDirty(material);
                     AssetDatabase.SaveAssetIfDirty(material);
@@ -1426,7 +1457,7 @@ namespace ImpostorSystem.Editor
                     material.DisableKeyword("_CHUNK_MODE");
                     material.SetFloat("_UseLightVolumes", 1f);
                     material.EnableKeyword("_USE_LIGHT_VOLUMES");
-                    ApplyBakedProperties(material, settings, boundsCenter, radius, albedo, normalDepthAo, mask, sliceLut);
+                    ApplyBakedProperties(material, settings, boundsCenter, radius, albedo, normalDepthAo, mask, sliceLut, outline);
                     expected = new Material(material) { hideFlags = HideFlags.HideAndDontSave };
                     transaction.CreateAsset(material, materialPath);
                 }
@@ -1454,8 +1485,11 @@ namespace ImpostorSystem.Editor
             Texture2D albedo,
             Texture2D normalDepthAo,
             Texture2D mask,
-            Texture2D sliceLut)
+            Texture2D sliceLut, Texture2D outline)
         {
+            material.SetOverrideTag(ImpostorMaterialContract.RevisionTag, Guid.NewGuid().ToString("N"));
+            material.SetFloat("_RadialTopology", outline != null ? 1f : 0f);
+            material.SetTexture("_RadialOutline", outline);
             material.SetTexture("_AlbedoAlphaAtlas", albedo);
             material.SetTexture("_NormalDepthAOAtlas", normalDepthAo);
             material.SetTexture("_SliceBoundsLUT", sliceLut);
@@ -1479,6 +1513,7 @@ namespace ImpostorSystem.Editor
             material.SetVector("_ImpostorBoundsCenter", boundsCenter);
             material.SetFloat("_AlphaCutoff", settings.alphaCutoff);
             material.SetFloat("_SphericalNormalBlend", settings.sphericalNormalBlend);
+            material.SetFloat("_BoundsPaddingPixels", settings.boundsPaddingPixels);
         }
     }
 }

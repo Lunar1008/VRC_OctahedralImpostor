@@ -1,6 +1,6 @@
 # VRC Octahedral Impostor
 
-Unity 2022.3 Built-in Render Pipeline 및 VRChat 월드를 위한 **8-Slice Octahedral Impostor** 베이커·LOD 프리팹 빌더·청크 병합기·셰이더 UPM 패키지입니다.
+Unity 2022.3 Built-in Render Pipeline 및 VRChat 월드를 위한 **Octahedral Impostor** 베이커·LOD 프리팹 빌더·청크 병합기·셰이더 UPM 패키지입니다. 수종마다 **가로 8 스트립**(기본) 또는 **방사형 16 팬** 실루엣 방식을 선택할 수 있습니다.
 
 - **Package ID**: `com.lunar1008.octahedral-impostor`
 - **Display Name**: `Octahedral Impostor`
@@ -177,6 +177,20 @@ Tools > Octahedral Impostor > 8-Slice Impostor Studio
    - **`원클릭 베이크 + LOD 생성`**: 아틀라스 베이크 후 결과 머티리얼을 자동 연결하고 `2. LOD 프리팹` 탭의 설정으로 LOD 프리팹까지 한 번에 생성합니다.
    - **`아틀라스만 베이크`**: 텍스처, LUT, 머티리얼만 생성합니다.
 
+#### 실루엣 방식 선택 (가로 8 스트립 / 방사형 16 팬)
+
+**종별 슬라이스 토폴로지** 목록에서 원본 프리팹(수종)마다 방식을 고릅니다. 방식은 베이크 결과에 고정되며, 방식 정보가 없는 기존 머티리얼은 `가로 8 스트립`으로 동작합니다.
+
+| 방식 | 메시 | LOD 단계 |
+| :--- | :--- | :--- |
+| **가로 8 스트립** (기본) | 가로 띠 8개 (32정점·16삼각형) | 8 → 4 → 2 → 1-Slice |
+| **방사형 16 팬** | 중심 1 + 외곽 16정점 (17정점·16삼각형) | 16 → 8 → 4-Fan → 1-Slice |
+
+- 방사형 외곽은 이웃한 두 쐐기 영역을 모두 덮도록 보수적으로 잡으므로, 전체 쿼드 대비 실루엣이 잘리지 않습니다. 대신 수종에 따라 그려지는 면적이 8 스트립보다 넓을 수 있으니 **와이어프레임 미리보기**로 두 방식을 비교한 뒤 선택하세요. 이전 버전에서 베이크한 머티리얼은 베이크 패딩 기록이 없어 8 스트립으로 한 번 다시 베이크해야 비교가 표시됩니다.
+- 방식을 바꾸면 `재베이크 필요`가 표시되며, 재베이크 전까지 기존 결과·LOD·청크가 그대로 유지됩니다.
+- 재베이크 후에는 LOD 프리팹과 씬 청크가 이전 방식의 메시를 쓰므로 각각 `재빌드 필요`로 표시됩니다. `2. LOD 프리팹`에서 다시 빌드하고 `3. 청크 병합`에서 다시 병합하세요. `원클릭 베이크 + LOD 생성`은 LOD까지만 갱신하며 청크는 따로 재병합해야 합니다.
+- 공용 베이스 메시(`Impostor_{8,4,2}Slice.asset`)에 방사형 머티리얼을 쓰면 기존 가로 스트립 실루엣으로 그려집니다. 방사형 메시는 LOD 프리팹 빌드와 청크 병합이 생성합니다.
+
 #### 베이크 출력물 (`<출력 폴더>/<원본 GUID>/`)
 
 파일명은 프리팹 이름과 무관하게 고정되어, 프리팹 이름을 바꾼 뒤 재베이크해도 같은 에셋(같은 GUID)을 갱신합니다.
@@ -184,8 +198,9 @@ Tools > Octahedral Impostor > 8-Slice Impostor Studio
 - `AlbedoAlpha.png` — RGB 알베도 + A 알파 마스크 (sRGB, Mip Maps Preserve Coverage 활성, Desktop BC7 / Android ASTC 6x6)
 - `NormalDepthAO.png` — RG 옥타 노멀 + B 시점 뎁스(PDO·그림자) + A 방사형 AO (Linear)
 - `Mask.png` — R 스무스니스 배율 + G 역광(SSS) 마스크 (Linear, `마스크 아틀라스 베이크` 활성화 시에만 생성)
-- `SliceBoundsLUT.png` — 8/4/2/1-Slice 바운즈를 담은 15행 LUT (Linear, RGBA32 Uncompressed, Mipmap 꺼짐, Point 필터; Standalone·Android 플랫폼 오버라이드 포함 및 임포트 검증 수행)
-- `Impostor.mat` — `Octahedral Impostor/8-Slice` 머티리얼 (GPU Instancing 및 VRC Light Volumes 기본 활성)
+- `SliceBoundsLUT.png` — 8/4/2/1-Slice 바운즈를 담은 15행 LUT (Linear, RGBA32 Uncompressed, Mipmap 꺼짐, Point 필터; Standalone·Android 플랫폼 오버라이드 포함 및 임포트 검증 수행). 두 방식 모두 생성됩니다.
+- `RadialOutline.png` — 방사형 16/8/4-Fan 외곽 반경 데이터 (`방사형 16 팬`으로 베이크할 때만 생성; LUT와 같은 임포트 설정·검증·롤백 적용)
+- `Impostor.mat` — `Octahedral Impostor/8-Slice` 머티리얼 (GPU Instancing 및 VRC Light Volumes 기본 활성, 베이크한 실루엣 방식 기록)
 
 #### 베이크 보호 및 재베이크 동작
 
@@ -195,13 +210,13 @@ Tools > Octahedral Impostor > 8-Slice Impostor Studio
 - **LUT 사전 검증**: 새 LUT를 출력 폴더 안 임시 폴더에 같은 파일명으로 먼저 임포트해 검증하므로, 프로젝트 임포트 규칙(AssetPostprocessor 등)이 LUT를 망가뜨리면 기존 결과물을 다시 임포트하기 전에 실패합니다.
 - **실패 시 자동 롤백**: 파일 쓰기·임포트·LUT 검증·머티리얼 저장(디스크 내용을 다시 읽어 확인) 도중 실패하면 이전 PNG·`.meta`·머티리얼(메모리상 상태 포함)로 복원합니다. 복원한 LUT가 다시 유효하게 임포트되지 않으면(예: 출력 경로 자체를 겨냥한 임포트 규칙) 실패 메시지에 `<경로> could not be restored`로 명시합니다.
 
-베이크 완료 후 **베이크 결과 및 미리보기** 섹션에서 각 텍스처 프리뷰와 함께 전체 쿼드·1-Slice·8-Slice 오버드로 배율 및 절감률을 확인할 수 있습니다. (1-Slice 대비 8-Slice 증분 절감률이 **15% 이상**이면 `8-Slice 권장`, 미만이면 `1-Slice 권장`으로 표시됩니다.)
+베이크 완료 후 **베이크 결과 및 미리보기** 섹션에서 각 텍스처 프리뷰와 함께 전체 쿼드·1-Slice·8-Slice 오버드로 배율 및 절감률을 확인할 수 있습니다. (1-Slice 대비 8-Slice 증분 절감률이 **15% 이상**이면 `8-Slice 권장`, 미만이면 `1-Slice 권장`으로 표시됩니다.) 방사형 베이크에서는 스트립 전용 통계와 LUT 프리뷰 대신 방사형 외곽선 프리뷰가 표시됩니다. 통계는 현재 창에서 실행한 베이크에만 표시됩니다.
 
 ---
 
 ### 2. LOD 프리팹
 
-원본 3D 메시와 `8 / 4 / 2 / 1-Slice` 임포스터를 `CrossFade` `LODGroup`(`animateCrossFading = true`)으로 결합한 프리팹을 생성합니다. 빌드는 프리뷰 씬에서 수행되어 현재 열린 씬을 변경하지 않습니다.
+원본 3D 메시와 `8 / 4 / 2 / 1-Slice`(방사형은 `16 / 8 / 4-Fan / 1-Slice`) 임포스터를 `CrossFade` `LODGroup`(`animateCrossFading = true`)으로 결합한 프리팹을 생성합니다. 단계 구성은 임포스터 머티리얼에 베이크된 방식을 따릅니다. 빌드는 프리뷰 씬에서 수행되어 현재 열린 씬을 변경하지 않습니다.
 
 1. 상단 **대상 에셋**에 **원본 프리팹**과 유효한 **임포스터 머티리얼**이 지정되어 있는지 확인합니다.
 2. **출력 경로**를 확인합니다(기본 제안: `Assets/ImpostorSystem/Prefabs/<원본 GUID>/<프리팹명>_Impostor.prefab`).
@@ -217,13 +232,15 @@ Tools > Octahedral Impostor > 8-Slice Impostor Studio
 | **1-Slice → 컬링** | `0.03` | 1-Slice 유지 하한 |
 | **LODGroup 컬링** | `0.005` | 완전 컬링 지점 |
 
+방사형 머티리얼에서는 단계 이름이 `16-Fan → 8-Fan`, `8-Fan → 4-Fan`, `4-Fan → 1-Slice`로 표시되며, 기본값과 순서 규칙은 같습니다.
+
 4. **`LOD 프리팹 빌드`**를 클릭합니다.
 
 #### LOD 프리팹 및 출력·보호 동작
 
-- 생성된 프리팹 루트 아래에 `Impostor_8Slice`, `Impostor_4Slice`, `Impostor_2Slice`, `Impostor_1Slice` 자식 오브젝트가 `OccludeeStatic` 플래그로 배치됩니다.
+- 생성된 프리팹 루트 아래에 `Impostor_8Slice`, `Impostor_4Slice`, `Impostor_2Slice`, `Impostor_1Slice`(방사형은 `Impostor_16Fan`, `Impostor_8Fan`, `Impostor_4Fan`, `Impostor_1Slice`) 자식 오브젝트가 `OccludeeStatic` 플래그로 배치됩니다.
 - **전용 메시·머티리얼 출력 (`<출력프리팹경로>_Generated/`)**:
-  - 출력 프리팹과 같은 위치의 `<출력프리팹경로(확장자 제외)>_Generated/` 폴더에 바운즈가 맞춰진 단계별 메시(`<출력프리팹명>_Impostor{8,4,2,1}Slice.asset`)와 고정 슬라이스 머티리얼(`<출력프리팹명>_Impostor{8,4,2,1}Slice.mat`, `_FixedSliceLevel = 8/4/2/1`, `_ChunkMode = 0`, GPU Instancing 활성)이 생성되며, 재빌드 시 제자리에서 갱신됩니다.
+  - 출력 프리팹과 같은 위치의 `<출력프리팹경로(확장자 제외)>_Generated/` 폴더에 바운즈가 맞춰진 단계별 메시(`<출력프리팹명>_Impostor{8,4,2,1}Slice.asset`)와 고정 슬라이스 머티리얼(`<출력프리팹명>_Impostor{8,4,2,1}Slice.mat`, `_FixedSliceLevel = 8/4/2/1`, `_ChunkMode = 0`, GPU Instancing 활성)이 생성되며, 재빌드 시 제자리에서 갱신됩니다. 방사형도 같은 파일명(단계 순서 기준)을 사용하므로 방식을 바꿔 재빌드해도 생성 에셋의 GUID가 유지됩니다.
 - **충돌 및 덮어쓰기 보호**:
   - 출력 경로가 원본 프리팹과 같거나, 원본 프리팹에 이미 임포스터 셰이더나 예약 이름(`Impostor_{8,4,2,1}Slice`) 자식이 있거나, 베이스 머티리얼로 이 출력의 생성된 LOD 머티리얼을 지정한 경우 빌드를 차단합니다.
   - 출력 경로가 이미 사용 중이면 이 빌더의 해당 출력으로 확인된 프리팹과 생성 에셋만 갱신합니다. 메시나 머티리얼 타입이 같아도 다른 소유자의 파일이나 입력이 참조하는 파일은 덮어쓰지 않습니다.
@@ -232,7 +249,7 @@ Tools > Octahedral Impostor > 8-Slice Impostor Studio
 
 ### 3. 청크 병합
 
-씬이나 Terrain에 대량 배치된 동일 수종의 원거리 나무들을 공간 격자 단위 청크 메시로 병합하여 임포스터 드로우콜을 크게 줄입니다. (나무 1그루당 8-Slice 기준 32정점·16삼각형, 청크 정점 수가 65,535를 초과하면 자동으로 `UInt32` 인덱스 포맷을 사용합니다.)
+씬이나 Terrain에 대량 배치된 동일 수종의 원거리 나무들을 공간 격자 단위 청크 메시로 병합하여 임포스터 드로우콜을 크게 줄입니다. (나무 1그루당 가로 8 스트립은 32정점·16삼각형, 방사형 16 팬은 17정점·16삼각형이며, 청크 정점 수가 65,535를 초과하면 자동으로 `UInt32` 인덱스 포맷을 사용합니다.)
 
 > **사전 조건**: 병합 대상 부모 Transform 또는 Terrain은 **에셋으로 저장된 씬**에 속해 있어야 합니다. 또한 청크 임포스터는 **Y축 회전**과 **양수 균일 스케일**만 지원합니다.
 
@@ -260,8 +277,8 @@ Tools > Octahedral Impostor > 8-Slice Impostor Studio
 
 | 항목 | 기본 경로 | 설명 |
 | :--- | :--- | :--- |
-| 베이크 결과물 | `Assets/ImpostorSystem/Baked/<원본 GUID>/` | `AlbedoAlpha` / `NormalDepthAO` / `Mask`(선택) / `SliceBoundsLUT` PNG 및 `Impostor.mat` (고정 파일명) |
-| LOD 프리팹 | `Assets/ImpostorSystem/Prefabs/<원본 GUID>/<프리팹명>_Impostor.prefab` | 3D LOD + 8/4/2/1-Slice CrossFade `LODGroup` 프리팹 |
+| 베이크 결과물 | `Assets/ImpostorSystem/Baked/<원본 GUID>/` | `AlbedoAlpha` / `NormalDepthAO` / `Mask`(선택) / `SliceBoundsLUT` / `RadialOutline`(방사형만) PNG 및 `Impostor.mat` (고정 파일명) |
+| LOD 프리팹 | `Assets/ImpostorSystem/Prefabs/<원본 GUID>/<프리팹명>_Impostor.prefab` | 3D LOD + 8/4/2/1-Slice(방사형 16/8/4-Fan/1-Slice) CrossFade `LODGroup` 프리팹 |
 | LOD 전용 메시·머티리얼 | `<출력프리팹경로>_Generated/` | `<출력프리팹명>_Impostor{8,4,2,1}Slice.asset` 및 `.mat` (프리팹별 전용) |
 | 청크 병합 에셋 | `Assets/ImpostorSystem/Chunks/` | `<루트명>_Chunk_<X>_<Z>.asset`, `_Chunk.mat`, `_Chunks.asset`(매니페스트) |
 | 공용 베이스 메시 (선택) | `Assets/ImpostorSystem/Meshes/Impostor_{8,4,2,1}Slice.asset` | `1. 베이크 > 세부 베이크 설정 > 베이스 메시 재생성`으로 생성·갱신하는 공용 빌보드 메시 |
@@ -270,8 +287,9 @@ Tools > Octahedral Impostor > 8-Slice Impostor Studio
 
 ## 셰이더 주요 옵션
 
-`Octahedral Impostor/8-Slice` 머티리얼 인스펙터는 전용 커스텀 GUI(`OctahedralImpostor8SliceShaderGUI`)를 제공합니다.
+`Octahedral Impostor/8-Slice` 머티리얼 인스펙터는 전용 커스텀 GUI(`OctahedralImpostor8SliceShaderGUI`)를 제공합니다. 셰이더 하나가 두 실루엣 방식을 모두 처리합니다.
 
+- **실루엣 방식**: 베이크된 방식을 읽기 전용으로 표시합니다. 방사형 머티리얼에서는 슬라이스 LUT 대신 방사형 외곽선이 사용됩니다.
 - **Surface**: `Color`, `Alpha Cutoff`, `Alpha To Coverage (MSAA)`, `Smoothness`, `Metallic`, `AO Strength`, `Chunk Color Variation`
 - **Translucency**: 역광 산란 강도(`Translucency`), 색상, Power, Distortion
 - **Depth**: `Shadow Depth Offset`, 선택적 `Pixel Depth Offset` (`_ENABLE_PDO`) 및 강도

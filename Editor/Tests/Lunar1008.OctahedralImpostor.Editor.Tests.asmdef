@@ -2,7 +2,9 @@
   "name": "Lunar1008.OctahedralImpostor.Editor.Tests",
   "rootNamespace": "ImpostorSystem.Tests",
   "references": [
-    "Lunar1008.OctahedralImpostor.Editor"
+    "Lunar1008.OctahedralImpostor.Editor",
+    "TriInspector",
+    "TriInspector.Editor"
   ],
   "includePlatforms": [
     "Editor"

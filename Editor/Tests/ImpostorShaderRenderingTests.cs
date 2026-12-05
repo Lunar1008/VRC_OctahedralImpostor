@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Linq;
 using ImpostorSystem.Editor;
 using NUnit.Framework;
 using UnityEditor;
@@ -194,6 +195,226 @@ namespace ImpostorSystem.Tests
             material.SetVector("_BoundsCenter", Vector4.zero);
             material.SetFloat("_Cutoff", 0.5f);
             return material;
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void RadialFansKeepEveryFullQuadSilhouettePixelAcrossFrameAndQualityTransitions(bool lowerHemisphere)
+        {
+            using (var assets = new ImpostorTestAssets())
+            {
+                BakeSettings settings = BakeSettings.Default;
+                settings.gridSize = 6;
+                settings.atlasResolution = 1024;
+                settings.outputFolder = assets.Folder;
+                settings.boundsPaddingPixels = 0;
+                settings.enableLowerHemisphere = lowerHemisphere;
+                settings.lowerHemisphereAngle = 60f;
+                settings.topology = SilhouetteTopology.Radial16Fan;
+                BakeResult result = OctahedralImpostorBaker.Bake(assets.CreateAsymmetricTree(), settings);
+                Assert.IsTrue(result.success, result.message);
+                var baked = AssetDatabase.LoadAssetAtPath<Material>(result.materialPath);
+                var fan = Track(new Material(baked));
+                var strips = Track(new Material(baked));
+                strips.SetFloat("_RadialTopology", 0);
+                strips.SetFloat("_FixedSliceLevel", 8);
+                var reference = Track(new Material(strips));
+                reference.SetFloat("_FixedSliceLevel", 1);
+                reference.SetTexture("_SliceBoundsLUT", CreateSolidTexture(settings.ViewCount, 15, new Color(0, 1, 0, 1), true, FilterMode.Point));
+                MeshRenderer renderer = CreateImpostor(fan, Vector3.zero, Vector3.one);
+                var filter = renderer.GetComponent<MeshFilter>();
+                Mesh stripMesh = filter.sharedMesh;
+                Mesh quad = Track(ImpostorMeshGenerator.CreateMesh(1));
+                var fanMesh = Track(new Mesh());
+                ImpostorMeshGenerator.WriteFanMesh(fanMesh, 8, result.boundsCenter, result.radius);
+                stripMesh.bounds = quad.bounds = fanMesh.bounds;
+                Camera camera = CreateCamera(Vector3.back * 8, result.boundsCenter);
+                const int size = 256;
+                camera.targetTexture = Track(new RenderTexture(size, size, 24, RenderTextureFormat.ARGB32, RenderTextureReadWrite.Linear));
+                var readback = Track(new Texture2D(size, size, TextureFormat.RGBA32, false, true));
+                Texture atlas = baked.GetTexture("_AlbedoAlphaAtlas");
+                Texture solid = CreateSolidTexture(atlas.width, atlas.height, Color.white, false, FilterMode.Bilinear);
+                float minY = settings.LowerHemisphereMinY;
+                var views = new List<Vector3> { Vector3.back, new Vector3(0.8f, 0.4f, 0.3f), Vector3.up,
+                    new Vector3(-0.045f, 1, 0.01f), ImpostorBakeMath.DecodeHemiOct(new Vector2(0.70f, 0.5332f), minY),
+                    ImpostorBakeMath.DecodeHemiOct(new Vector2(0.70f, 0.5335f), minY) };
+                if (lowerHemisphere)
+                {
+                    views.Add(new Vector3(0.5f, minY, 0f));
+                    views.Add(ImpostorBakeMath.DecodeHemiOct(new Vector2(0.91f, 0.7432f), minY));
+                    views.Add(ImpostorBakeMath.DecodeHemiOct(new Vector2(0.91f, 0.7435f), minY));
+                }
+                int fanArea = 0, stripArea = 0, quadArea = 0;
+                foreach (Vector3 view in views)
+                {
+                    camera.transform.position = result.boundsCenter + view.normalized * (result.radius * 3.2f);
+                    camera.transform.rotation = ImpostorBakeMath.ComputeCaptureBasis(view.normalized).rotation;
+                    Color32[] expected = DrawMask(camera, filter, renderer, quad, reference, readback);
+                    Assert.Greater(expected.Count(p => p.a > 0), 200, view.ToString());
+                    foreach (int level in new[] { 8, 4, 2, 1 })
+                    {
+                        fan.SetFloat("_FixedSliceLevel", level);
+                        Color32[] actual = DrawMask(camera, filter, renderer, fanMesh, fan, readback);
+                        int clipped = 0;
+                        for (int i = 0; i < expected.Length; i++)
+                            if (expected[i].a != 0 && actual[i].a == 0) clipped++;
+                        Assert.AreEqual(0, clipped, $"view {view}, quality {level}");
+                    }
+                    fan.SetFloat("_FixedSliceLevel", 8);
+                    foreach (var m in new[] { fan, strips, reference }) m.SetTexture("_AlbedoAlphaAtlas", solid);
+                    Color32[] high = DrawMask(camera, filter, renderer, fanMesh, fan, readback);
+                    fanArea += high.Count(p => p.a != 0);
+                    stripArea += DrawMask(camera, filter, renderer, stripMesh, strips, readback).Count(p => p.a != 0);
+                    Color32[] full = DrawMask(camera, filter, renderer, quad, reference, readback);
+                    quadArea += full.Count(p => p.a != 0);
+                    if (view == Vector3.back)
+                    {
+                        string[] globals = { "_UdonImpostorOverrideEnabled", "_UdonImpostorMaxSlices", "_UdonImpostorMinSlicePx" };
+                        float[] previous = globals.Select(Shader.GetGlobalFloat).ToArray();
+                        try
+                        {
+                            fan.SetFloat("_FixedSliceLevel", 0);
+                            fan.SetFloat("_MaxSlices", 1);
+                            Shader.SetGlobalFloat(globals[0], 1);
+                            Shader.SetGlobalFloat(globals[1], 8);
+                            Shader.SetGlobalFloat(globals[2], 1);
+                            CollectionAssert.AreEqual(high.Select(p => p.a), DrawMask(camera, filter, renderer, fanMesh, fan, readback).Select(p => p.a));
+                            Shader.SetGlobalFloat(globals[1], 1);
+                            CollectionAssert.AreEqual(full.Select(p => p.a), DrawMask(camera, filter, renderer, fanMesh, fan, readback).Select(p => p.a));
+                            Shader.SetGlobalFloat(globals[1], 8);
+                            Shader.SetGlobalFloat(globals[2], 999);
+                            CollectionAssert.AreEqual(full.Select(p => p.a), DrawMask(camera, filter, renderer, fanMesh, fan, readback).Select(p => p.a));
+                        }
+                        finally
+                        {
+                            for (int i = 0; i < globals.Length; i++) Shader.SetGlobalFloat(globals[i], previous[i]);
+                            fan.SetFloat("_MaxSlices", 8);
+                        }
+                    }
+                    foreach (var m in new[] { fan, strips, reference }) m.SetTexture("_AlbedoAlphaAtlas", atlas);
+                }
+                Assert.Less(fanArea, quadArea, "The outline must remove empty billboard area.");
+                Debug.Log($"Test tree raster area, {views.Count} 256x256 views: radial {fanArea}, strip {stripArea}, full quad {quadArea} pixels.");
+            }
+        }
+
+        static Color32[] DrawMask(Camera camera, MeshFilter filter, Renderer renderer, Mesh mesh, Material material, Texture2D readback)
+        {
+            filter.sharedMesh = mesh;
+            renderer.sharedMaterial = material;
+            return ReadMask(camera, readback);
+        }
+
+        static Color32[] ReadMask(Camera camera, Texture2D readback)
+        {
+            camera.Render();
+            RenderTexture.active = camera.targetTexture;
+            readback.ReadPixels(new Rect(0, 0, readback.width, readback.height), 0, 0);
+            RenderTexture.active = null;
+            return readback.GetPixels32();
+        }
+
+        [Test]
+        public void RadialRebakeKeepsRenderersUsingSharedStripMeshesVisible()
+        {
+            using (var assets = new ImpostorTestAssets())
+            {
+                var settings = BakeSettings.Default;
+                settings.gridSize = 4;
+                settings.atlasResolution = 256;
+                settings.outputFolder = assets.Folder;
+                GameObject tree = assets.CreateAsymmetricTree();
+                BakeResult strip = OctahedralImpostorBaker.Bake(tree, settings);
+                Assert.IsTrue(strip.success, strip.message);
+                Material material = AssetDatabase.LoadAssetAtPath<Material>(strip.materialPath);
+                material.SetFloat("_FixedSliceLevel", 8);
+                Camera camera = CreateCamera(strip.boundsCenter + Vector3.back * (strip.radius * 3), strip.boundsCenter);
+                var readback = Track(new Texture2D(TargetSize, TargetSize, TextureFormat.RGBA32, false, true));
+                var renderers = new List<MeshRenderer>();
+                foreach (int count in new[] { 8, 4, 2 })
+                {
+                    MeshRenderer renderer = CreateImpostor(material, Vector3.zero, Vector3.one);
+                    renderer.GetComponent<MeshFilter>().sharedMesh = ImpostorMeshGenerator.EnsureSharedMesh(assets.Folder + "/Meshes", count);
+                    renderer.enabled = false;
+                    renderers.Add(renderer);
+                }
+                var masks = new List<byte[]>();
+                foreach (MeshRenderer renderer in renderers)
+                {
+                    renderer.enabled = true;
+                    byte[] mask = ReadMask(camera, readback).Select(p => p.a).ToArray();
+                    Assert.IsTrue(mask.Any(a => a != 0));
+                    masks.Add(mask);
+                    renderer.enabled = false;
+                }
+
+                settings.topology = SilhouetteTopology.Radial16Fan;
+                BakeResult radial = OctahedralImpostorBaker.Bake(tree, settings);
+                Assert.IsTrue(radial.success, radial.message);
+                for (int i = 0; i < renderers.Count; i++)
+                {
+                    renderers[i].enabled = true;
+                    Assert.AreEqual(settings.topology, ImpostorMaterialContract.GetBakedTopology(renderers[i].sharedMaterial));
+                    CollectionAssert.AreEqual(masks[i], ReadMask(camera, readback).Select(p => p.a));
+                    renderers[i].enabled = false;
+                }
+            }
+        }
+
+        [Test]
+        public void FilteredAlphaCrossingAnAtlasSeamIsNotCutOffByAnEmptyFrameOutline()
+        {
+            const int grid = 3, tile = 30, width = grid * tile;
+            var material = CreateImpostorMaterial(grid, 1f);
+            var pixels = new Color32[width * width];
+            for (int y = 0; y < tile; y++)
+                pixels[(tile + y) * width + 2 * tile] = new Color32(255, 255, 255, 255);
+            var outline = CreateSolidTexture(grid * grid, ImpostorRadialOutline.Rows, Color.clear, true, FilterMode.Point);
+            outline.SetPixels32(ImpostorRadialOutline.Build(pixels, grid, tile, 0));
+            outline.Apply();
+            var atlas = CreateSolidTexture(width, width, Color.clear, false, FilterMode.Bilinear);
+            // A block straddling the seam can carry alpha into the otherwise empty centre frame.
+            for (int y = 0; y < tile; y++)
+                pixels[(tile + y) * width + 2 * tile - 1] = new Color32(255, 255, 255, 255);
+            atlas.SetPixels32(pixels);
+            atlas.Apply();
+            material.SetTexture("_AlbedoAlphaAtlas", atlas);
+            material.SetFloat("_FixedSliceLevel", 8);
+            Material fan = Track(new Material(material));
+            fan.SetFloat("_RadialTopology", 1);
+            fan.SetTexture("_RadialOutline", outline);
+            var renderer = CreateImpostor(fan, Vector3.zero, Vector3.one);
+            var filter = renderer.GetComponent<MeshFilter>();
+            Mesh mesh = Track(new Mesh());
+            ImpostorMeshGenerator.WriteFanMesh(mesh, 8, Vector3.zero, 1);
+            Camera camera = CreateCamera(Vector3.up * 4, Vector3.zero);
+            camera.orthographic = true;
+            camera.orthographicSize = 1.1f;
+            var readback = Track(new Texture2D(TargetSize, TargetSize, TextureFormat.RGBA32, false, true));
+            var expected = DrawMask(camera, filter, renderer, Track(ImpostorMeshGenerator.CreateMesh(1)), material, readback);
+            var actual = DrawMask(camera, filter, renderer, mesh, fan, readback);
+            Assert.IsTrue(expected.Any(p => p.a != 0));
+            CollectionAssert.AreEqual(expected.Select(p => p.a), actual.Select(p => p.a));
+        }
+
+        [TestCase(UnityEditor.Rendering.ShaderCompilerPlatform.GLES3x)]
+        [TestCase(UnityEditor.Rendering.ShaderCompilerPlatform.Vulkan)]
+        public void AndroidChunkAndInstancedPassesCompile(UnityEditor.Rendering.ShaderCompilerPlatform platform)
+        {
+            var sub = ShaderUtil.GetShaderData(Shader.Find(ImpostorShaderName)).GetSubshader(0);
+            for (int i = 0; i < sub.PassCount; i++)
+            {
+                var pass = sub.GetPass(i);
+                string light = i == 2 ? "SHADOWS_DEPTH" : "DIRECTIONAL";
+                foreach (string geometry in new[] { "_CHUNK_MODE", "INSTANCING_ON" })
+                    foreach (var stage in new[] { UnityEditor.Rendering.ShaderType.Vertex, UnityEditor.Rendering.ShaderType.Fragment })
+                    {
+                        var variant = pass.CompileVariant(stage, new[] { geometry, light, "_USE_LIGHT_VOLUMES", "_ENABLE_PDO" },
+                            platform, BuildTarget.Android);
+                        Assert.IsTrue(variant.Success, $"{i} {geometry} {stage}: " +
+                            string.Join("\n", variant.Messages.Select(m => m.message)));
+                    }
+            }
         }
 
         private Texture2D CreateSolidTexture(int width, int height, Color color, bool linear, FilterMode filter)

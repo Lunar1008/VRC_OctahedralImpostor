@@ -1,4 +1,6 @@
 using System.Text.RegularExpressions;
+using System.Linq;
+using ImpostorSystem.Editor;
 using ImpostorSystem.EditorTools;
 using NUnit.Framework;
 using UnityEditor;
@@ -27,6 +29,16 @@ namespace ImpostorSystem.Tests
         public void TearDown()
         {
             assets.Dispose();
+        }
+
+        [TestCase(typeof(MeshFilter))]
+        [TestCase(typeof(MeshRenderer))]
+        public void ChunkMissingAComponentNeedsRemerge(System.Type component)
+        {
+            GameObject root = Merge(CreateParent("Trees", 1));
+            Assert.IsFalse(ImpostorChunkMerger.NeedsChunkRemerge(root, material));
+            Object.DestroyImmediate(root.transform.GetChild(0).GetComponent(component));
+            Assert.IsTrue(ImpostorChunkMerger.NeedsChunkRemerge(root, material));
         }
 
         [Test]
@@ -222,6 +234,69 @@ namespace ImpostorSystem.Tests
             ImpostorChunkMerger.MergeFromParent(parent, material, settings, out GameObject root);
             Assert.IsNotNull(root);
             return root;
+        }
+
+        [Test]
+        public void RebakingRequiresIndependentLodAndSceneMeshRebuildsEvenWithUnchangedTopology()
+        {
+            GameObject source = assets.CreateAsymmetricTree();
+            Transform parent = CreateParent("Trees", 2);
+            var bake = BakeSettings.Default;
+            bake.gridSize = 2;
+            bake.atlasResolution = 128;
+            bake.outputFolder = assets.Folder + "/Bake";
+            string prefabPath = assets.Folder + "/Lod.prefab";
+            Assert.AreEqual(SilhouetteTopology.Horizontal8Slice, ImpostorMaterialContract.GetBakedTopology(material));
+            GameObject lod = ImpostorLODPrefabBuilder.BuildLODPrefab(source, material, prefabPath, LODBuildSettings.Default);
+            GameObject chunks = Merge(parent);
+            Assert.IsFalse(ImpostorLODPrefabBuilder.NeedsLodRebuild(lod, material));
+            Assert.IsFalse(ImpostorChunkMerger.NeedsChunkRemerge(chunks, material));
+            Assert.IsFalse(ImpostorChunkMerger.NeedsChunkRemerge(null, material));
+            Assert.IsFalse(ImpostorLODPrefabBuilder.NeedsLodRebuild(null, material));
+
+            foreach (SilhouetteTopology topology in new[] { SilhouetteTopology.Radial16Fan, SilhouetteTopology.Radial16Fan,
+                         SilhouetteTopology.Horizontal8Slice })
+            {
+                bool radial = topology == SilhouetteTopology.Radial16Fan;
+                bake.topology = topology;
+                if (ImpostorMaterialContract.GetBakedTopology(material) != topology)
+                    Assert.IsTrue(ImpostorMaterialContract.NeedsRebake(material, bake));
+                BakeResult result = OctahedralImpostorBaker.Bake(source, bake);
+                Assert.IsTrue(result.success, result.message);
+                material = AssetDatabase.LoadAssetAtPath<Material>(result.materialPath);
+                Assert.AreEqual(topology, ImpostorMaterialContract.GetBakedTopology(material));
+                Assert.IsFalse(ImpostorMaterialContract.NeedsRebake(material, bake));
+                var other = bake;
+                other.gridSize++;
+                Assert.IsTrue(ImpostorMaterialContract.NeedsRebake(material, other));
+                other = bake;
+                other.enableLowerHemisphere = true;
+                Assert.IsTrue(ImpostorMaterialContract.NeedsRebake(material, other));
+                Assert.AreEqual(15, material.GetTexture("_SliceBoundsLUT").height);
+                if (radial)
+                    Assert.AreEqual(bake.outputFolder + "/" + result.sourceGuid + "/RadialOutline.png",
+                        AssetDatabase.GetAssetPath(material.GetTexture("_RadialOutline")));
+                Assert.IsTrue(ImpostorLODPrefabBuilder.NeedsLodRebuild(lod, material));
+                Assert.IsTrue(ImpostorChunkMerger.NeedsChunkRemerge(chunks, material));
+                lod = ImpostorLODPrefabBuilder.BuildLODPrefab(source, material, prefabPath, LODBuildSettings.Default);
+                Assert.IsNotNull(lod);
+                var levels = lod.GetComponent<LODGroup>().GetLODs().SelectMany(l => l.renderers)
+                    .Where(r => r.sharedMaterial.shader == material.shader).ToArray();
+                var meshes = levels.Select(r => r.GetComponent<MeshFilter>().sharedMesh).ToArray();
+                CollectionAssert.AreEqual(radial ? new[] { 17, 9, 5, 4 } : new[] { 32, 16, 8, 4 },
+                    meshes.Select(m => m.vertexCount));
+                CollectionAssert.AreEqual(new[] { 16, 8, 4, 2 },
+                    meshes.Select(m => m.triangles.Length / 3));
+                Assert.IsFalse(ImpostorLODPrefabBuilder.NeedsLodRebuild(lod, material));
+                Assert.IsTrue(ImpostorChunkMerger.NeedsChunkRemerge(chunks, material));
+                ChunkMergeStats stats = ImpostorChunkMerger.MergeFromParent(parent, material, settings, out chunks);
+                Assert.IsNotNull(chunks);
+                Mesh merged = chunks.GetComponentInChildren<MeshFilter>().sharedMesh;
+                Assert.AreEqual(radial ? 34 : 64, stats.vertices);
+                Assert.AreEqual(stats.vertices, merged.vertexCount);
+                Assert.AreEqual(32, merged.triangles.Length / 3);
+                Assert.IsFalse(ImpostorChunkMerger.NeedsChunkRemerge(chunks, material));
+            }
         }
 
         static Transform CreateParent(string name, int treeCount)

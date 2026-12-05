@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using TriInspector;
 using TriInspector.Utilities;
 using UnityEditor;
@@ -60,6 +61,7 @@ namespace ImpostorSystem.Editor
         private MaterialProperty useMaskAtlas;
         private MaterialProperty maskAtlas;
         private MaterialProperty sliceBoundsLut;
+        private MaterialProperty radialOutline;
         private MaterialProperty gridSize;
         private MaterialProperty lowerHemisphereAngle;
         private MaterialProperty impostorRadius;
@@ -303,11 +305,52 @@ namespace ImpostorSystem.Editor
         private static readonly GUIContent BatchingNoteLabel = new GUIContent(
             "GPU Instancing과 Static Batching은 배타적입니다. VRChat ShadowCaster 제약에는 청크 병합 + Chunk Mode를 권장합니다.");
 
+        private static readonly GUIContent RadialHeaderLabel = new GUIContent(
+            "Octahedral Radial 16-Fan Impostor",
+            "정팔면체 임포스터 아틀라스를 방사형 팬에 재구성합니다. 격자·바운즈는 베이크 값과 짝이므로 임의로 바꾸지 마세요.");
+
+        private static readonly GUIContent TopologyLabel = new GUIContent(
+            "실루엣 방식",
+            "베이크에 기록된 방식입니다. 바꾸려면 Impostor Studio에서 다시 베이크하세요.");
+
+        private static readonly GUIContent RadialOutlineLabel = new GUIContent(
+            "Radial Outline",
+            "시점별 팬 외곽 범위 데이터입니다. 베이크 결과이므로 수정하지 마세요.");
+
+        private static readonly GUIContent FanSlicesSectionLabel = new GUIContent(
+            "방사형 팬 분할 및 청크/LOD",
+            "화면 크기별 팬 단계와 청크 배칭 설정입니다. 단계를 줄이면 비용이 줄고 외곽이 거칠어집니다.");
+
+        private static readonly GUIContent FixedFanLevelLabel = new GUIContent(
+            "Fixed Fan Level (0 = Screen Size, 1, 2, 4, 8)",
+            "팬 단계 고정값입니다. 8=16팬, 4=8팬, 2=4팬, 1=단일 쿼드이며 보통 0을 권장합니다.");
+
+        private static readonly GUIContent FanMinPxLabel = new GUIContent(
+            "Min Fan Step Height (px)",
+            "자동 단계 선택 기준 높이(px)입니다. 클수록 원거리에서 빨리 단순화됩니다(기본 8).");
+
+        private static readonly GUIContent MaxFanLevelLabel = new GUIContent(
+            "Max Fan Level (1, 2, 4, 8)",
+            "허용 최대 단계입니다. 8=16팬, 4=8팬, 2=4팬, 1=단일 쿼드입니다.");
+
+        private static readonly GUIContent[] FanDebugViewOptions =
+        {
+            DebugViewOptions[0],
+            new GUIContent("활성 단계 (16/8/4팬·쿼드)"),
+            new GUIContent("슬라이스 밴드 (스트립 전용)"),
+            DebugViewOptions[3],
+            DebugViewOptions[4],
+        };
+
+        private bool radialTopology;
+        private string topologyText;
+
         public override void OnGUI(MaterialEditor materialEditor, MaterialProperty[] properties)
         {
             FindProperties(properties);
+            ReadTopology(materialEditor);
 
-            EditorGUILayout.LabelField(HeaderLabel, EditorStyles.boldLabel);
+            EditorGUILayout.LabelField(radialTopology ? RadialHeaderLabel : HeaderLabel, EditorStyles.boldLabel);
             EditorGUILayout.Space(SectionSpacing);
 
             DrawTabBar();
@@ -341,6 +384,17 @@ namespace ImpostorSystem.Editor
 
             showRenderState = DrawCollapsibleBox(showRenderState, RenderSectionLabel,
                 () => DrawRenderStateContent(materialEditor));
+        }
+
+        private void ReadTopology(MaterialEditor materialEditor)
+        {
+            var topologies = materialEditor.targets
+                .OfType<Material>()
+                .Select(ImpostorMaterialContract.GetBakedTopology)
+                .Distinct()
+                .ToArray();
+            radialTopology = topologies.Length == 1 && topologies[0] == SilhouetteTopology.Radial16Fan;
+            topologyText = topologies.Length == 1 ? StudioText.Name(topologies[0]) : "혼합";
         }
 
         private void DrawTabBar()
@@ -399,6 +453,7 @@ namespace ImpostorSystem.Editor
             useMaskAtlas = FindProperty("_UseMaskAtlas", properties, false);
             maskAtlas = FindProperty("_MaskAtlas", properties, false);
             sliceBoundsLut = FindProperty("_SliceBoundsLUT", properties, false);
+            radialOutline = FindProperty("_RadialOutline", properties, false);
             gridSize = FindProperty("_GridSize", properties, false);
             lowerHemisphereAngle = FindProperty("_LowerHemisphereAngle", properties, false);
             impostorRadius = FindProperty("_ImpostorRadius", properties, false);
@@ -442,6 +497,7 @@ namespace ImpostorSystem.Editor
         private void DrawAtlasSection(MaterialEditor materialEditor)
         {
             EditorGUILayout.LabelField(AtlasSectionLabel, EditorStyles.boldLabel);
+            EditorGUILayout.LabelField(TopologyLabel, new GUIContent(topologyText));
             DrawTexture(materialEditor, albedoAlphaAtlas, AlbedoAlphaAtlasLabel);
             DrawTexture(materialEditor, normalDepthAoAtlas, NormalDepthAoAtlasLabel);
             DrawKeywordToggle(materialEditor, useMaskAtlas, UseMaskAtlasLabel, MaskAtlasKeyword);
@@ -450,7 +506,18 @@ namespace ImpostorSystem.Editor
                 DrawTexture(materialEditor, maskAtlas, MaskAtlasLabel);
             }
 
-            DrawTexture(materialEditor, sliceBoundsLut, SliceBoundsLutLabel);
+            if (radialTopology)
+            {
+                using (new EditorGUI.DisabledScope(true))
+                {
+                    DrawTexture(materialEditor, radialOutline, RadialOutlineLabel);
+                }
+            }
+            else
+            {
+                DrawTexture(materialEditor, sliceBoundsLut, SliceBoundsLutLabel);
+            }
+
             DrawProp(materialEditor, gridSize, GridSizeLabel);
             DrawProp(materialEditor, lowerHemisphereAngle, LowerHemisphereAngleLabel);
             DrawProp(materialEditor, impostorRadius, ImpostorRadiusLabel);
@@ -491,10 +558,10 @@ namespace ImpostorSystem.Editor
 
         private void DrawSlicesSection(MaterialEditor materialEditor)
         {
-            EditorGUILayout.LabelField(SlicesSectionLabel, EditorStyles.boldLabel);
-            DrawProp(materialEditor, fixedSliceLevel, FixedSliceLevelLabel);
-            DrawProp(materialEditor, sliceMinPx, SliceMinPxLabel);
-            DrawProp(materialEditor, maxSlices, MaxSlicesLabel);
+            EditorGUILayout.LabelField(radialTopology ? FanSlicesSectionLabel : SlicesSectionLabel, EditorStyles.boldLabel);
+            DrawProp(materialEditor, fixedSliceLevel, radialTopology ? FixedFanLevelLabel : FixedSliceLevelLabel);
+            DrawProp(materialEditor, sliceMinPx, radialTopology ? FanMinPxLabel : SliceMinPxLabel);
+            DrawProp(materialEditor, maxSlices, radialTopology ? MaxFanLevelLabel : MaxSlicesLabel);
             DrawKeywordToggle(materialEditor, chunkMode, ChunkModeLabel, ChunkModeKeyword);
         }
 
@@ -519,7 +586,8 @@ namespace ImpostorSystem.Editor
                 return;
 
             EditorGUILayout.LabelField(DebugSectionLabel, EditorStyles.boldLabel);
-            DrawDebugViewPopup(materialEditor, debugView, DebugViewLabel, DebugViewOptions, DebugViewKeyword);
+            DrawDebugViewPopup(materialEditor, debugView, DebugViewLabel,
+                radialTopology ? FanDebugViewOptions : DebugViewOptions, DebugViewKeyword);
         }
 
         private void DrawBakeInfoContent(MaterialEditor materialEditor)

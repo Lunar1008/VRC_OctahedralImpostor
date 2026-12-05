@@ -23,6 +23,26 @@ namespace ImpostorSystem.Tests
             assets.Dispose();
         }
 
+        [TestCase(typeof(MeshFilter))]
+        [TestCase(typeof(MeshRenderer))]
+        public void LodMissingAComponentNeedsRebuild(System.Type component)
+        {
+            Material material = assets.CreateImpostorMaterial("Base", Color.white);
+            string path = assets.Folder + "/Lod.prefab";
+            ImpostorLODPrefabBuilder.BuildLODPrefab(SaveSourceTree("Tree"), material, path, LODBuildSettings.Default);
+            GameObject lod = PrefabUtility.LoadPrefabContents(path);
+            try
+            {
+                Assert.IsFalse(ImpostorLODPrefabBuilder.NeedsLodRebuild(lod, material));
+                Object.DestroyImmediate(SliceRenderer(lod, 8).GetComponent(component));
+                Assert.IsTrue(ImpostorLODPrefabBuilder.NeedsLodRebuild(lod, material));
+            }
+            finally
+            {
+                PrefabUtility.UnloadPrefabContents(lod);
+            }
+        }
+
         [Test]
         public void OutputPathEqualToSourceIsRejectedAndSourceIsKept()
         {

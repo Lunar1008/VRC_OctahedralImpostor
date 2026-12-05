@@ -4,6 +4,12 @@ using UnityEngine;
 
 namespace ImpostorSystem.Editor
 {
+    public enum SilhouetteTopology
+    {
+        [InspectorName("가로 8 스트립")] Horizontal8Slice,
+        [InspectorName("방사형 16 팬")] Radial16Fan
+    }
+
     [Serializable]
     [DeclareBoxGroup("grid", Title = "시점 격자")]
     [DeclareBoxGroup("atlas", Title = "아틀라스 해상도")]
@@ -21,6 +27,9 @@ namespace ImpostorSystem.Editor
         public const int MaxAtlasResolution = 8192;
         public const int MaxBoundsPaddingPixels = 32;
         public const string DefaultOutputFolder = "Assets/ImpostorSystem/Baked";
+
+        [HideInInspector]
+        public SilhouetteTopology topology;
 
         [Group("grid")]
         [PropertyOrder(0)]
@@ -325,6 +334,9 @@ namespace ImpostorSystem.Editor
         [LabelText("슬라이스 바운즈 LUT")]
         [PropertyTooltip("슬라이스 좌우·상하 바운즈 LUT(15행: 8/4/2/1-Slice, RGBA 4채널) 경로입니다. 비압축·밉맵 꺼짐·Point 필터로 임포트됩니다.")]
         public string sliceBoundsLutPath;
+
+        [ReadOnly, LabelText("방사형 외곽선")]
+        public string radialOutlinePath;
 
         [ReadOnly]
         [LabelText("결과 머티리얼")]

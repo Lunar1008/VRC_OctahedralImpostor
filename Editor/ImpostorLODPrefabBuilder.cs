@@ -27,27 +27,27 @@ namespace ImpostorSystem.EditorTools
             NotDecreasing
         }
 
-        [PropertyTooltip("LOD0(3D 메시)가 다음 단계로 전환되는 화면 높이(0 < 값 ≤ 1, 기본 0.5)입니다. 아래 모든 임계값보다 커야 합니다.")]
-        [Group("lod"), LabelText("3D → 8-Slice"), Slider(0.001f, 1f)]
+        [PropertyTooltip("3D 메시가 임포스터로 바뀌는 화면 높이입니다(기본 0.5). 아래 모든 값보다 커야 합니다.")]
+        [Group("lod"), LabelText("$" + nameof(Lod0Label)), Slider(0.001f, 1f)]
         public float lod0ScreenHeight;
 
-        [PropertyTooltip("원본 LOD1이 8-Slice로 전환되는 화면 높이입니다(기본 0.35). '원본 LOD1 유지' 시 적용되며 LOD0보다 작아야 합니다.")]
-        [Group("lod"), LabelText("원본 LOD1 → 8-Slice"), Slider(0.001f, 1f), ShowIf(nameof(keepSourceLod1))]
+        [PropertyTooltip("원본 LOD1이 임포스터로 바뀌는 화면 높이입니다(기본 0.35). LOD0보다 작아야 합니다.")]
+        [Group("lod"), LabelText("$" + nameof(SourceLod1Label)), Slider(0.001f, 1f), ShowIf(nameof(keepSourceLod1))]
         public float sourceLod1ScreenHeight;
 
-        [PropertyTooltip("8-Slice에서 4-Slice로 전환되는 화면 높이입니다(기본 0.25). 슬라이스를 절반으로 줄이며 이전 단계보다 작아야 합니다.")]
-        [Group("lod"), LabelText("8-Slice → 4-Slice"), Slider(0.001f, 1f)]
+        [PropertyTooltip("한 단계 단순한 임포스터로 바뀌는 화면 높이입니다(기본 0.25). 이전 값보다 작아야 합니다.")]
+        [Group("lod"), LabelText("$" + nameof(Slice8Label)), Slider(0.001f, 1f)]
         public float slice8ScreenHeight;
 
-        [PropertyTooltip("4-Slice에서 2-Slice로 전환되는 화면 높이입니다(기본 0.12). 슬라이스를 2개로 줄이며 8→4 단계보다 작아야 합니다.")]
-        [Group("lod"), LabelText("4-Slice → 2-Slice"), Slider(0.001f, 1f)]
+        [PropertyTooltip("한 단계 단순한 임포스터로 바뀌는 화면 높이입니다(기본 0.12). 이전 값보다 작아야 합니다.")]
+        [Group("lod"), LabelText("$" + nameof(Slice4Label)), Slider(0.001f, 1f)]
         public float slice4ScreenHeight;
 
-        [PropertyTooltip("2-Slice에서 1-Slice 단일 쿼드(4정점·2삼각형)로 전환되는 화면 높이(기본 0.06)입니다. 4→2 단계보다 작아야 합니다.")]
-        [Group("lod"), LabelText("2-Slice → 1-Slice"), Slider(0.001f, 1f)]
+        [PropertyTooltip("단일 쿼드로 바뀌는 화면 높이입니다(기본 0.06). 이전 값보다 작아야 합니다.")]
+        [Group("lod"), LabelText("$" + nameof(Slice2Label)), Slider(0.001f, 1f)]
         public float slice2ScreenHeight;
 
-        [PropertyTooltip("1-Slice 임포스터를 컬링하기 시작하는 화면 높이입니다(기본 0.03). 2→1 단계보다 작아야 합니다.")]
+        [PropertyTooltip("1-Slice 임포스터를 컬링하기 시작하는 화면 높이입니다(기본 0.03). 이전 값보다 작아야 합니다.")]
         [Group("lod"), LabelText("1-Slice → 컬링"), Slider(0.001f, 1f)]
         public float slice1CullScreenHeight;
 
@@ -55,9 +55,18 @@ namespace ImpostorSystem.EditorTools
         [Group("lod"), LabelText("LODGroup 컬링"), Slider(0.001f, 1f), ValidateInput(nameof(ValidateThresholdSequence))]
         public float cullScreenHeight;
 
-        [PropertyTooltip("원본 프리팹의 LOD1을 3D LOD0와 8-Slice 사이에 유지합니다(기본 켜짐). 끄면 LOD0 다음이 바로 8-Slice가 됩니다.")]
+        [PropertyTooltip("원본 LOD1을 3D와 임포스터 사이에 유지합니다(기본 켜짐).")]
         [Group("lod"), LabelText("원본 LOD1 유지")]
         public bool keepSourceLod1;
+
+        [NonSerialized]
+        public SilhouetteTopology labelTopology;
+
+        private string Lod0Label => "3D → " + StudioText.LevelName(8, labelTopology);
+        private string SourceLod1Label => "원본 LOD1 → " + StudioText.LevelName(8, labelTopology);
+        private string Slice8Label => StudioText.LevelName(8, labelTopology) + " → " + StudioText.LevelName(4, labelTopology);
+        private string Slice4Label => StudioText.LevelName(4, labelTopology) + " → " + StudioText.LevelName(2, labelTopology);
+        private string Slice2Label => StudioText.LevelName(2, labelTopology) + " → 1-Slice";
 
         public static ThresholdViolation FindThresholdViolation(LODBuildSettings settings, out float previous, out float current)
         {
@@ -223,13 +232,14 @@ namespace ImpostorSystem.EditorTools
             ResolveSpeciesBounds(impostorBaseMaterial, lod0, out boundsCenter, out radius);
 
             EnsureFolder(GeneratedFolder(outputPrefabPath));
+            bool radial = ImpostorMaterialContract.GetBakedTopology(impostorBaseMaterial) == SilhouetteTopology.Radial16Fan;
             var impostorRenderers = new Dictionary<int, Renderer>(SliceLevels.Length);
             foreach (int sliceLevel in SliceLevels)
             {
-                Mesh mesh = EnsureGeneratedMesh(GeneratedMeshPath(outputPrefabPath, sliceLevel), sliceLevel, boundsCenter, radius);
+                Mesh mesh = EnsureGeneratedMesh(GeneratedMeshPath(outputPrefabPath, sliceLevel), sliceLevel, boundsCenter, radius, radial);
                 Material material = EnsureGeneratedMaterial(impostorBaseMaterial, GeneratedMaterialPath(outputPrefabPath, sliceLevel), sliceLevel);
 
-                var child = new GameObject(ImpostorChildName(sliceLevel));
+                var child = new GameObject(ImpostorChildName(sliceLevel, radial));
                 child.transform.SetParent(instance.transform, false);
                 child.transform.localPosition = Vector3.zero;
                 child.transform.localRotation = Quaternion.identity;
@@ -281,7 +291,7 @@ namespace ImpostorSystem.EditorTools
             return savedPrefab;
         }
 
-        static Mesh EnsureGeneratedMesh(string path, int sliceLevel, Vector3 boundsCenter, float radius)
+        static Mesh EnsureGeneratedMesh(string path, int sliceLevel, Vector3 boundsCenter, float radius, bool radial)
         {
             Mesh mesh = AssetDatabase.LoadMainAssetAtPath(path) as Mesh;
             bool created = mesh == null;
@@ -290,7 +300,10 @@ namespace ImpostorSystem.EditorTools
                 mesh = new Mesh();
             }
 
-            ImpostorMeshGenerator.WriteSpeciesMesh(mesh, sliceLevel, boundsCenter, radius);
+            if (radial && sliceLevel != 1)
+                ImpostorMeshGenerator.WriteFanMesh(mesh, sliceLevel, boundsCenter, radius);
+            else
+                ImpostorMeshGenerator.WriteSpeciesMesh(mesh, sliceLevel, boundsCenter, radius);
             mesh.name = Path.GetFileNameWithoutExtension(path);
             if (created)
             {
@@ -319,6 +332,7 @@ namespace ImpostorSystem.EditorTools
             }
 
             material.SetFloat("_FixedSliceLevel", sliceLevel);
+            ImpostorMaterialContract.StampOutput(material, baseMaterial);
             material.SetFloat("_ChunkMode", 0f);
             material.DisableKeyword("_CHUNK_MODE");
             material.enableInstancing = true;
@@ -351,9 +365,28 @@ namespace ImpostorSystem.EditorTools
             return GeneratedAssetPath(outputPrefabPath, sliceLevel, ".mat");
         }
 
-        static string ImpostorChildName(int sliceLevel)
+        static string ImpostorChildName(int sliceLevel, bool radial = false)
         {
+            if (radial && sliceLevel > 1)
+                return "Impostor_" + (2 * sliceLevel) + "Fan";
             return "Impostor_" + sliceLevel + "Slice";
+        }
+
+        public static bool NeedsLodRebuild(GameObject prefab, Material baseMaterial)
+        {
+            if (prefab == null) return false;
+            bool radial = ImpostorMaterialContract.GetBakedTopology(baseMaterial) == SilhouetteTopology.Radial16Fan;
+            foreach (int level in SliceLevels)
+            {
+                Transform child = prefab.transform.Find(ImpostorChildName(level, radial));
+                if (child == null || !child.TryGetComponent<MeshFilter>(out var filter) || !child.TryGetComponent<MeshRenderer>(out var renderer))
+                    return true;
+                Mesh mesh = filter.sharedMesh;
+                if (mesh == null || mesh.vertexCount != (radial && level > 1 ? 2 * level + 1 : level * 4) ||
+                    !ImpostorMaterialContract.MatchesBake(renderer.sharedMaterial, baseMaterial))
+                    return true;
+            }
+            return false;
         }
 
         static List<string> GeneratedTargets(string outputPrefabPath)
@@ -381,7 +414,8 @@ namespace ImpostorSystem.EditorTools
 
             foreach (int sliceLevel in SliceLevels)
             {
-                if (source.transform.Find(ImpostorChildName(sliceLevel)) != null)
+                if (source.transform.Find(ImpostorChildName(sliceLevel)) != null ||
+                    source.transform.Find(ImpostorChildName(sliceLevel, true)) != null)
                 {
                     Debug.LogError("[ImpostorLOD] '" + source.name + "' already has a child named '" + ImpostorChildName(sliceLevel) + "', which is reserved for generated impostor renderers. Rename that child or select the original tree prefab.", source);
                     return false;
@@ -436,9 +470,10 @@ namespace ImpostorSystem.EditorTools
                 return false;
             }
 
+            bool radial = prefab.transform.Find(ImpostorChildName(8, true)) != null;
             foreach (int sliceLevel in SliceLevels)
             {
-                Transform child = prefab.transform.Find(ImpostorChildName(sliceLevel));
+                Transform child = prefab.transform.Find(ImpostorChildName(sliceLevel, radial));
                 MeshFilter filter = child != null ? child.GetComponent<MeshFilter>() : null;
                 MeshRenderer renderer = child != null ? child.GetComponent<MeshRenderer>() : null;
                 if (filter == null || renderer == null || filter.sharedMesh == null || renderer.sharedMaterial == null ||

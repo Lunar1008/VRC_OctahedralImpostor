@@ -1,5 +1,7 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using ImpostorSystem.EditorTools;
 using TriInspector;
 using UnityEditor;
@@ -30,6 +32,7 @@ namespace ImpostorSystem.Editor
     }
 
     [DeclareBoxGroup("context", Title = "대상 에셋")]
+    [DeclareBoxGroup("bakeSpecies", Title = "종별 슬라이스 토폴로지")]
     [DeclareBoxGroup("bakePreset", Title = "품질 프리셋")]
     [DeclareBoxGroup("bakeCoverage", Title = "하부 시점 (아래에서 보기)")]
     [DeclareBoxGroup("bakeActions", HideTitle = true)]
@@ -37,18 +40,20 @@ namespace ImpostorSystem.Editor
     [DeclareFoldoutGroup("bakeDetails", Title = "세부 베이크 설정", Expanded = false)]
     [DeclareHorizontalGroup("bakeDetails/tools")]
     [DeclareFoldoutGroup("bakeResults", Title = "베이크 결과 및 미리보기", Expanded = true)]
+    [DeclareBoxGroup("bakeResults/rebuild", Title = "LOD·청크 재빌드")]
     [DeclareBoxGroup("lodOutput", Title = "출력 프리팹")]
     [DeclareHorizontalGroup("lodOutput/path", Sizes = new[] { 0f, 84f })]
     [DeclareBoxGroup("lodSettings", Title = "LOD 전환 임계값 (화면 비율)")]
     [DeclareBoxGroup("lodActions", HideTitle = true)]
     [DeclareHorizontalGroup("lodActions/row")]
+    [DeclareBoxGroup("lodState", HideTitle = true)]
     [DeclareBoxGroup("lodResult", Title = "빌드 결과")]
     [DeclareBoxGroup("chunkSource", Title = "병합 대상 소스")]
     [DeclareBoxGroup("chunkSettings", Title = "청크 병합 설정")]
     [DeclareBoxGroup("chunkActions", HideTitle = true)]
     [DeclareHorizontalGroup("chunkActions/row")]
     [DeclareBoxGroup("chunkStats", Title = "병합 결과 통계")]
-    public class ImpostorStudioWindow : ImpostorTriEditorWindow
+    public partial class ImpostorStudioWindow : ImpostorTriEditorWindow
     {
         private const string DefaultPrefabFolder = "Assets/ImpostorSystem/Prefabs";
         private const string DefaultOutputPrefabPath = DefaultPrefabFolder + "/Tree_Impostor.prefab";
@@ -71,7 +76,8 @@ namespace ImpostorSystem.Editor
         [PropertyOrder(10)]
         [AssetsOnly]
         [LabelText("임포스터 머티리얼")]
-        [PropertyTooltip("LOD 빌드와 청크 병합에 사용할 8-Slice 임포스터 머티리얼입니다. 베이크 성공 시 결과 머티리얼이 자동 연결됩니다.")]
+        [PropertyTooltip("LOD 빌드와 청크 병합에 쓸 임포스터 머티리얼입니다. 베이크하면 자동 연결됩니다.")]
+        [OnValueChanged(nameof(MarkStateDirty))]
         private Material impostorBaseMaterial;
 
         [ShowInInspector, InlineProperty, HideLabel]
@@ -91,6 +97,16 @@ namespace ImpostorSystem.Editor
         private StudioWorkflowTab activeTab = StudioWorkflowTab.Bake;
 
         // --- Tab 1: Bake ---
+
+        [ShowInInspector, HideLabel]
+        [Group("bakeSpecies")]
+        [PropertyOrder(90)]
+        [ShowIf(nameof(IsBakeTab))]
+        private ImpostorGuiBlock SpeciesPanel
+        {
+            get => new ImpostorGuiBlock(LayoutSpeciesPanel);
+            set { }
+        }
 
         [SerializeField]
         [Group("bakePreset")]
@@ -171,7 +187,7 @@ namespace ImpostorSystem.Editor
 
         [SerializeField]
         [Group("bakeResults")]
-        [PropertyOrder(170)]
+        [PropertyOrder(157)]
         [ShowIf(nameof(ShowBakeResults))]
         [PreviewObject(Height = 120)]
         [ReadOnly]
@@ -181,7 +197,7 @@ namespace ImpostorSystem.Editor
 
         [SerializeField]
         [Group("bakeResults")]
-        [PropertyOrder(171)]
+        [PropertyOrder(158)]
         [ShowIf(nameof(ShowBakeResults))]
         [PreviewObject(Height = 120)]
         [ReadOnly]
@@ -191,7 +207,7 @@ namespace ImpostorSystem.Editor
 
         [SerializeField]
         [Group("bakeResults")]
-        [PropertyOrder(172)]
+        [PropertyOrder(159)]
         [ShowIf(nameof(ShowMaskPreview))]
         [PreviewObject(Height = 120)]
         [ReadOnly]
@@ -201,13 +217,33 @@ namespace ImpostorSystem.Editor
 
         [SerializeField]
         [Group("bakeResults")]
-        [PropertyOrder(173)]
-        [ShowIf(nameof(ShowBakeResults))]
+        [PropertyOrder(160)]
+        [ShowIf(nameof(ShowLutPreview))]
         [PreviewObject(Height = 120)]
         [ReadOnly]
         [LabelText("슬라이스 바운즈 LUT")]
         [PropertyTooltip("슬라이스별 좌우·상하 유효 영역을 기록한 15행 LUT 텍스처입니다.")]
         private Texture2D lutPreview;
+
+        [SerializeField]
+        [Group("bakeResults")]
+        [PropertyOrder(161)]
+        [ShowIf(nameof(ShowOutlinePreview))]
+        [PreviewObject(Height = 120)]
+        [ReadOnly]
+        [LabelText("방사형 외곽선")]
+        [PropertyTooltip("시점별 팬 외곽 범위를 기록한 데이터입니다.")]
+        private Texture2D outlinePreview;
+
+        [ShowInInspector, HideLabel]
+        [Group("bakeResults/rebuild")]
+        [PropertyOrder(170)]
+        [ShowIf(nameof(ShowBakeResults))]
+        private ImpostorGuiBlock RebuildPanel
+        {
+            get => new ImpostorGuiBlock(LayoutRebuildPanel);
+            set { }
+        }
 
         // --- Tab 2: LOD Prefab ---
 
@@ -231,6 +267,26 @@ namespace ImpostorSystem.Editor
         [HideLabel]
         private LODBuildSettings lodSettings = LODBuildSettings.Default;
 
+        [ShowInInspector, HideLabel]
+        [Group("lodSettings")]
+        [PropertyOrder(212)]
+        [ShowIf(nameof(IsLodTab))]
+        private ImpostorGuiBlock LodBandPanel
+        {
+            get => new ImpostorGuiBlock(LayoutLodBand);
+            set { }
+        }
+
+        [ShowInInspector, HideLabel]
+        [Group("lodState")]
+        [PropertyOrder(225)]
+        [ShowIf(nameof(IsLodTab))]
+        private ImpostorGuiBlock LodStatePanel
+        {
+            get => new ImpostorGuiBlock(LayoutLodState);
+            set { }
+        }
+
         // --- Tab 3: Chunk Merge ---
 
         [SerializeField]
@@ -248,7 +304,7 @@ namespace ImpostorSystem.Editor
         [PropertyOrder(301)]
         [ShowIf(nameof(ShowChunkParentSource))]
         [SceneObjectsOnly]
-        [Required]
+        [Required(Message = "부모 Transform을 지정해야 합니다.")]
         [LabelText("부모 Transform")]
         [PropertyTooltip("병합할 나무들이 배치된 씬의 부모 Transform입니다. 비활성 오브젝트는 제외됩니다.")]
         private Transform parentTransform = null;
@@ -258,7 +314,7 @@ namespace ImpostorSystem.Editor
         [PropertyOrder(302)]
         [ShowIf(nameof(ShowChunkTerrainSource))]
         [SceneObjectsOnly]
-        [Required]
+        [Required(Message = "Terrain을 지정해야 합니다.")]
         [LabelText("Terrain")]
         [OnValueChanged(nameof(OnTerrainChanged))]
         [PropertyTooltip("나무 인스턴스를 읽어올 씬의 Terrain입니다.")]
@@ -283,6 +339,16 @@ namespace ImpostorSystem.Editor
         [HideLabel]
         private ChunkMergeSettings chunkSettings = ChunkMergeSettings.Default;
 
+        [ShowInInspector, HideLabel]
+        [Group("chunkSettings")]
+        [PropertyOrder(316)]
+        [ShowIf(nameof(IsChunkTab))]
+        private ImpostorGuiBlock ChunkStatePanel
+        {
+            get => new ImpostorGuiBlock(LayoutChunkState);
+            set { }
+        }
+
         // --- Hidden persisted state ---
 
         [SerializeField, HideInInspector] private BakeResult lastBakeResult;
@@ -298,6 +364,42 @@ namespace ImpostorSystem.Editor
         [SerializeField, HideInInspector] private ChunkMergeStats lastChunkStats;
         [SerializeField, HideInInspector] private bool hasChunkReport;
         private GameObject lastMergedRoot;
+
+        [Serializable]
+        private sealed class SpeciesRecord
+        {
+            public GameObject prefab;
+            public SilhouetteTopology topology;
+            public string lodPrefabPath = string.Empty;
+            public bool bakeFailed;
+        }
+
+        private sealed class SpeciesView
+        {
+            public GameObject prefab;
+            public Material material;
+            public SilhouetteTopology topology;
+            public bool legacy;
+            public StudioSpeciesState state;
+        }
+
+        [SerializeField, HideInInspector] private List<SpeciesRecord> speciesRecords = new List<SpeciesRecord>();
+        [SerializeField, HideInInspector] private float previewElevation = 10f;
+        [SerializeField, HideInInspector] private float previewAzimuth = 25f;
+        [SerializeField, HideInInspector] private bool previewWire;
+
+        private readonly List<SpeciesView> species = new List<SpeciesView>();
+        private List<GameObject> bakedSpecies = new List<GameObject>();
+        private List<ImpostorChunkManifest> chunkManifests = new List<ImpostorChunkManifest>();
+        private List<StudioMergedOutput> mergedOutputs = new List<StudioMergedOutput>();
+        private StudioSpeciesState currentState;
+        private string discoveredFolder;
+        private bool assetsDirty = true;
+        private bool rootsDirty = true;
+        private bool stateDirty = true;
+        private string previewTexturesKey;
+        private ImpostorTopologyPreview topologyPreview;
+        private string topologyPreviewKey;
 
         private bool _syncingPreset;
         private bool _syncingOutputPath;
@@ -315,13 +417,71 @@ namespace ImpostorSystem.Editor
         {
             base.OnEnable();
             qualityPreset = DetectQualityPreset(bakeSettings);
-            RefreshPreviews();
+            // Window state saved before species records existed still owns the target's choice and LOD path.
+            if (HasValidTargetPrefab && FindRecord(targetPrefab) == null)
+            {
+                SpeciesRecord record = FindOrAddRecord(targetPrefab, null);
+                record.topology = bakeSettings.topology;
+                record.lodPrefabPath = NormalizedOutputPrefabPath;
+            }
+
+            EditorApplication.projectChanged += MarkAssetsDirty;
+            EditorApplication.hierarchyChanged += OnHierarchyChanged;
+            EditorApplication.playModeStateChanged += OnPlayModeStateChanged;
+            Undo.undoRedoPerformed += MarkAssetsDirty;
+            assetsDirty = rootsDirty = stateDirty = true;
         }
 
         protected override void OnDisable()
         {
+            EditorApplication.projectChanged -= MarkAssetsDirty;
+            EditorApplication.hierarchyChanged -= OnHierarchyChanged;
+            EditorApplication.playModeStateChanged -= OnPlayModeStateChanged;
+            Undo.undoRedoPerformed -= MarkAssetsDirty;
             ClearPreviews();
+            previewTexturesKey = null;
+            topologyPreview = null;
+            topologyPreviewKey = null;
             base.OnDisable();
+        }
+
+        protected override void OnGUI()
+        {
+            if (Event.current.type == EventType.Layout)
+                RefreshStudioState();
+            lodSettings.labelTopology = BuiltTopology;
+            base.OnGUI();
+        }
+
+        private void MarkAssetsDirty()
+        {
+            assetsDirty = true;
+            MarkStateDirty();
+        }
+
+        private void MarkStateDirty()
+        {
+            stateDirty = true;
+            Repaint();
+        }
+
+        // Play mode spawns and destroys objects every frame; merged roots only matter in edit mode.
+        private void OnHierarchyChanged()
+        {
+            if (EditorApplication.isPlayingOrWillChangePlaymode)
+                return;
+
+            rootsDirty = true;
+            MarkStateDirty();
+        }
+
+        private void OnPlayModeStateChanged(PlayModeStateChange change)
+        {
+            if (change != PlayModeStateChange.EnteredEditMode)
+                return;
+
+            rootsDirty = true;
+            MarkStateDirty();
         }
 
         // --- Tab & visibility state ---
@@ -362,11 +522,39 @@ namespace ImpostorSystem.Editor
 
         private bool HasSuccessfulBake => hasBakeResult && lastBakeResult.success;
 
-        private bool ShowBakeEmptyHint => IsBakeTab && !HasSuccessfulBake;
+        private bool IsTargetFailed => FindRecord(targetPrefab)?.bakeFailed == true;
 
-        private bool ShowBakeResults => IsBakeTab && HasSuccessfulBake;
+        private bool HasBakeOutput => HasValidImpostorMaterial && !IsTargetFailed;
+
+        // Stats only exist for a bake made in this window; materials linked otherwise hide the bake-only rows.
+        private bool HasSessionResult =>
+            HasSuccessfulBake && HasBakeOutput &&
+            string.Equals(lastBakeResult.materialPath, AssetDatabase.GetAssetPath(impostorBaseMaterial), StringComparison.Ordinal);
+
+        private bool BakedRadial =>
+            HasValidImpostorMaterial &&
+            ImpostorMaterialContract.GetBakedTopology(impostorBaseMaterial) == SilhouetteTopology.Radial16Fan;
+
+        private SilhouetteTopology BuiltTopology =>
+            HasValidImpostorMaterial ? ImpostorMaterialContract.GetBakedTopology(impostorBaseMaterial) : bakeSettings.topology;
+
+        private bool ShowBakeEmptyHint => IsBakeTab && !HasBakeOutput;
+
+        private bool ShowBakeResults => IsBakeTab && HasBakeOutput;
+
+        private bool ShowSessionResult => ShowBakeResults && HasSessionResult;
+
+        private bool ShowStripStats => ShowSessionResult && !BakedRadial;
 
         private bool ShowMaskPreview => ShowBakeResults && maskPreview != null;
+
+        private bool ShowLutPreview => ShowBakeResults && !BakedRadial;
+
+        private bool ShowOutlinePreview => ShowBakeResults && BakedRadial && outlinePreview != null;
+
+        private string OneClickLabel => currentState.bake == StudioBakeState.Stale ? "재베이크 + LOD 갱신" : "원클릭 베이크 + LOD 생성";
+
+        private string AtlasOnlyLabel => currentState.bake == StudioBakeState.Stale ? "아틀라스만 재베이크" : "아틀라스만 베이크";
 
         private bool ShowLodMissingContext => IsLodTab && (!HasValidTargetPrefab || !HasValidImpostorMaterial);
 
@@ -451,13 +639,13 @@ namespace ImpostorSystem.Editor
 
         // --- Tab 1: Bake actions & stats ---
 
-        [Button(ButtonSizes.Large, "원클릭 베이크 + LOD 생성")]
+        [Button(ButtonSizes.Large, "$" + nameof(OneClickLabel))]
         [Group("bakeActions/row")]
         [PropertyOrder(110)]
         [ShowIf(nameof(IsBakeTab))]
         [DisableIf(nameof(CannotBake))]
         [GUIColor(0.55f, 0.9f, 0.65f)]
-        [ImpostorMethodTooltip("아틀라스를 베이크하고 결과 머티리얼을 자동 연결한 뒤 LOD 프리팹까지 한 번에 생성합니다.")]
+        [ImpostorMethodTooltip("베이크 후 LOD 프리팹까지 만듭니다. 씬 청크는 따로 다시 병합합니다.")]
         private void BakeOneClick()
         {
             if (CannotBake)
@@ -492,18 +680,24 @@ namespace ImpostorSystem.Editor
                 return;
             }
 
-            lastBuiltPrefabPath = AssetDatabase.GetAssetPath(built);
+            RecordBuiltPrefab(built);
             Selection.activeObject = built;
             EditorGUIUtility.PingObject(built);
-            SetContextStatus("원클릭 완료: " + lastBuiltPrefabPath, isError: false);
+            bool chunksNeedRemerge = StudioSpeciesState
+                .FindMergedRoots(impostorBaseMaterial, StudioSpeciesState.FindMergedOutputs())
+                .Any(root => ImpostorChunkMerger.NeedsChunkRemerge(root, impostorBaseMaterial));
+            SetContextStatus(
+                "원클릭 완료: " + lastBuiltPrefabPath +
+                (chunksNeedRemerge ? " · 씬 청크는 '3. 청크 병합'에서 다시 병합하세요." : string.Empty),
+                isError: false);
         }
 
-        [Button(ButtonSizes.Large, "아틀라스만 베이크")]
+        [Button(ButtonSizes.Large, "$" + nameof(AtlasOnlyLabel))]
         [Group("bakeActions/row")]
         [PropertyOrder(111)]
         [ShowIf(nameof(IsBakeTab))]
         [DisableIf(nameof(CannotBake))]
-        [ImpostorMethodTooltip("원본 프리팹을 오프라인 캡처해 아틀라스, LUT, 임포스터 머티리얼만 생성합니다.")]
+        [ImpostorMethodTooltip("원본 프리팹을 캡처해 아틀라스와 결과 머티리얼만 만듭니다.")]
         private void BakeAtlasOnly()
         {
             if (CannotBake)
@@ -556,9 +750,9 @@ namespace ImpostorSystem.Editor
         [LabelText("시점 격자")]
         [PropertyTooltip("베이크에 사용된 옥타헤드럴 시점 격자(G x G)와 하부 캡처 각도입니다.")]
         private string ResultGridText =>
-            lastBakeResult.lowerHemisphereAngle > 1e-4f
-                ? lastBakeResult.gridSize + " x " + lastBakeResult.gridSize + " (하부 " + lastBakeResult.lowerHemisphereAngle.ToString("F0") + "°)"
-                : lastBakeResult.gridSize + " x " + lastBakeResult.gridSize + " (상반구)";
+            HasValidImpostorMaterial
+                ? StudioText.Grid(impostorBaseMaterial.GetFloat("_GridSize"), impostorBaseMaterial.GetFloat("_LowerHemisphereAngle"))
+                : string.Empty;
 
         [ShowInInspector, ReadOnly]
         [Group("bakeResults")]
@@ -566,21 +760,46 @@ namespace ImpostorSystem.Editor
         [ShowIf(nameof(ShowBakeResults))]
         [LabelText("아틀라스")]
         [PropertyTooltip("생성된 아틀라스 전체 해상도와 뷰당 타일 크기입니다.")]
-        private string ResultAtlasText => lastBakeResult.atlasSize + "px (뷰당 " + lastBakeResult.tileSize + "px)";
+        private string ResultAtlasText
+        {
+            get
+            {
+                if (!HasValidImpostorMaterial)
+                    return string.Empty;
+
+                int atlas = HasSessionResult ? lastBakeResult.atlasSize : impostorBaseMaterial.GetTexture("_AlbedoAlphaAtlas").width;
+                int tile = HasSessionResult
+                    ? lastBakeResult.tileSize
+                    : atlas / Mathf.RoundToInt(impostorBaseMaterial.GetFloat("_GridSize"));
+                return atlas + "px (뷰당 " + tile + "px)";
+            }
+        }
 
         [ShowInInspector, ReadOnly]
         [Group("bakeResults")]
         [PropertyOrder(152)]
         [ShowIf(nameof(ShowBakeResults))]
-        [LabelText("바운딩 스피어")]
-        [PropertyTooltip("캡처에 사용된 바운딩 스피어 중심과 반경입니다.")]
-        private string ResultBoundsText =>
-            "중심 " + lastBakeResult.boundsCenter + ", 반경 " + lastBakeResult.radius.ToString("F3");
+        [LabelText("토폴로지")]
+        [PropertyTooltip("이 결과가 구워진 실루엣 방식과 바운즈 데이터입니다.")]
+        private string ResultTopologyText =>
+            StudioText.Name(BuiltTopology) + " · " + StudioText.BoundsData(BuiltTopology);
 
         [ShowInInspector, ReadOnly]
         [Group("bakeResults")]
         [PropertyOrder(153)]
         [ShowIf(nameof(ShowBakeResults))]
+        [LabelText("바운딩 스피어")]
+        [PropertyTooltip("캡처에 사용된 바운딩 스피어 중심과 반경입니다.")]
+        private string ResultBoundsText =>
+            HasValidImpostorMaterial
+                ? "중심 " + (Vector3)impostorBaseMaterial.GetVector("_BoundsCenter") + ", 반경 " +
+                  impostorBaseMaterial.GetFloat("_ImpostorRadius").ToString("F3")
+                : string.Empty;
+
+        [ShowInInspector, ReadOnly]
+        [Group("bakeResults")]
+        [PropertyOrder(154)]
+        [ShowIf(nameof(ShowStripStats))]
         [LabelText("픽셀 배율")]
         [PropertyTooltip("불투명 실루엣 대비 셰이딩되는 픽셀 배율입니다(낮을수록 오버드로가 적습니다).")]
         private string ResultFragmentMultiplierText
@@ -599,8 +818,8 @@ namespace ImpostorSystem.Editor
 
         [ShowInInspector, ReadOnly]
         [Group("bakeResults")]
-        [PropertyOrder(154)]
-        [ShowIf(nameof(ShowBakeResults))]
+        [PropertyOrder(155)]
+        [ShowIf(nameof(ShowStripStats))]
         [LabelText("8-Slice 절감")]
         [PropertyTooltip("전체 쿼드 및 타이트 1-Slice 대비 8-Slice 빈 공간 절감률과 권장 슬라이스 메시입니다.")]
         private string ResultEightSliceText
@@ -620,25 +839,24 @@ namespace ImpostorSystem.Editor
 
         [ShowInInspector, ReadOnly]
         [Group("bakeResults")]
-        [PropertyOrder(155)]
-        [ShowIf(nameof(ShowBakeResults))]
+        [PropertyOrder(156)]
+        [ShowIf(nameof(ShowSessionResult))]
         [LabelText("소요 시간")]
         [PropertyTooltip("아틀라스 베이크에 걸린 실측 시간입니다.")]
         private string ResultDurationText => lastBakeResult.durationSeconds.ToString("F1") + "초";
 
         [Button("결과 머티리얼 선택")]
         [Group("bakeResults")]
-        [PropertyOrder(160)]
+        [PropertyOrder(165)]
         [ShowIf(nameof(ShowBakeResults))]
         [ImpostorMethodTooltip("베이크된 임포스터 머티리얼을 프로젝트 창에서 선택합니다.")]
         private void SelectResultMaterial()
         {
-            var material = AssetDatabase.LoadAssetAtPath<Material>(lastBakeResult.materialPath);
-            if (material == null)
+            if (impostorBaseMaterial == null)
                 return;
 
-            EditorGUIUtility.PingObject(material);
-            Selection.activeObject = material;
+            EditorGUIUtility.PingObject(impostorBaseMaterial);
+            Selection.activeObject = impostorBaseMaterial;
         }
 
         // --- Tab 2: LOD Prefab actions ---
@@ -689,7 +907,7 @@ namespace ImpostorSystem.Editor
         [ShowIf(nameof(IsLodTab))]
         [DisableIf(nameof(CannotBuildLod))]
         [GUIColor(0.55f, 0.9f, 0.65f)]
-        [ImpostorMethodTooltip("원본 프리팹에 8/4/2/1-Slice 임포스터와 CrossFade LODGroup을 결합해 출력 경로에 저장합니다.")]
+        [ImpostorMethodTooltip("원본 프리팹에 임포스터 LOD 4단계와 CrossFade LODGroup을 붙여 저장합니다.")]
         private void BuildLodPrefab()
         {
             if (CannotBuildLod)
@@ -704,7 +922,7 @@ namespace ImpostorSystem.Editor
                 return;
             }
 
-            lastBuiltPrefabPath = AssetDatabase.GetAssetPath(built);
+            RecordBuiltPrefab(built);
             Selection.activeObject = built;
             EditorGUIUtility.PingObject(built);
             SetContextStatus("LOD 프리팹 생성 완료: " + lastBuiltPrefabPath, isError: false);
@@ -781,6 +999,7 @@ namespace ImpostorSystem.Editor
             lastChunkStats = stats;
             lastMergedRoot = merged;
             hasChunkReport = true;
+            MarkAssetsDirty();
             Selection.activeGameObject = merged;
             EditorGUIUtility.PingObject(merged);
             SceneView.RepaintAll();
@@ -851,6 +1070,9 @@ namespace ImpostorSystem.Editor
         private void OnTargetPrefabChanged()
         {
             bool prefabChanged = targetPrefab != lastTargetPrefab;
+            SpeciesRecord previousRecord = prefabChanged ? FindRecord(lastTargetPrefab) : null;
+            if (previousRecord != null && !string.IsNullOrEmpty(NormalizedOutputPrefabPath))
+                previousRecord.lodPrefabPath = NormalizedOutputPrefabPath;
             lastTargetPrefab = targetPrefab;
             string targetGuid = targetPrefab == null ? string.Empty : AssetDatabase.AssetPathToGUID(AssetDatabase.GetAssetPath(targetPrefab));
 
@@ -876,16 +1098,30 @@ namespace ImpostorSystem.Editor
                 {
                     hasBakeResult = false;
                     lastBakeResult = default;
-                    ClearPreviews();
                     contextStatusMessage = string.Empty;
                     contextStatusIsError = false;
                     stateMutated = true;
                 }
+
+                if (targetPrefab != null)
+                {
+                    Material baked = SpeciesMaterial(targetPrefab);
+                    if (impostorBaseMaterial == null && baked != null)
+                    {
+                        impostorBaseMaterial = baked;
+                        lastAutoLinkedMaterialPath = AssetDatabase.GetAssetPath(baked);
+                    }
+
+                    bakeSettings.topology = FindOrAddRecord(targetPrefab, baked).topology;
+                    stateMutated = true;
+                }
             }
 
-            if (targetPrefab != null && (!outputPrefabPathManuallyEdited || string.IsNullOrWhiteSpace(outputPrefabPath)))
+            bool recordedPath = prefabChanged && !string.IsNullOrEmpty(FindRecord(targetPrefab)?.lodPrefabPath);
+            if (targetPrefab != null &&
+                (recordedPath || !outputPrefabPathManuallyEdited || string.IsNullOrWhiteSpace(outputPrefabPath)))
             {
-                string suggested = DefaultPrefabFolder + "/" + targetGuid + "/" + targetPrefab.name + "_Impostor.prefab";
+                string suggested = LodPrefabPath(targetPrefab);
                 _syncingOutputPath = true;
                 try
                 {
@@ -915,6 +1151,7 @@ namespace ImpostorSystem.Editor
             if (!string.Equals(outputPrefabPath, lastAutoSuggestedOutputPath, StringComparison.Ordinal))
                 outputPrefabPathManuallyEdited = true;
 
+            MarkStateDirty();
             RequestTriValidation();
         }
 
@@ -960,6 +1197,11 @@ namespace ImpostorSystem.Editor
 
         private void OnBakeSettingsChanged()
         {
+            SpeciesRecord record = FindRecord(targetPrefab);
+            if (record != null)
+                record.topology = bakeSettings.topology;
+            MarkStateDirty();
+
             if (_syncingPreset)
                 return;
 
@@ -1064,6 +1306,9 @@ namespace ImpostorSystem.Editor
                 hasBakeResult = true;
             }
 
+            SpeciesRecord record = FindOrAddRecord(targetPrefab, null);
+            record.topology = bakeSettings.topology;
+            record.bakeFailed = !lastBakeResult.success;
             if (lastBakeResult.success)
             {
                 var bakedMaterial = AssetDatabase.LoadAssetAtPath<Material>(lastBakeResult.materialPath);
@@ -1074,14 +1319,23 @@ namespace ImpostorSystem.Editor
                 }
                 lastTargetPrefab = targetPrefab;
 
-                BakeStats stats = lastBakeResult.stats;
-                string advice = stats.recommendedSliceCount >= OctahedralImpostorBaker.EightSliceCount
-                    ? "8-Slice 권장"
-                    : "1-Slice 권장";
-                SetContextStatus(
-                    "베이크 완료: " + lastBakeResult.prefabName + " · 빈 공간 절감 " +
-                    stats.eightSliceSavings.ToString("P1") + " (" + advice + ")",
-                    isError: false);
+                if (StudioText.IsRadial(bakeSettings.topology))
+                {
+                    SetContextStatus(
+                        "베이크 완료: " + lastBakeResult.prefabName + " · " + StudioText.Name(bakeSettings.topology),
+                        isError: false);
+                }
+                else
+                {
+                    BakeStats stats = lastBakeResult.stats;
+                    string advice = stats.recommendedSliceCount >= OctahedralImpostorBaker.EightSliceCount
+                        ? "8-Slice 권장"
+                        : "1-Slice 권장";
+                    SetContextStatus(
+                        "베이크 완료: " + lastBakeResult.prefabName + " · 빈 공간 절감 " +
+                        stats.eightSliceSavings.ToString("P1") + " (" + advice + ")",
+                        isError: false);
+                }
             }
             else
             {
@@ -1089,7 +1343,7 @@ namespace ImpostorSystem.Editor
                 EditorUtility.DisplayDialog("Impostor Bake Failed", lastBakeResult.message, "OK");
             }
 
-            RefreshPreviews();
+            MarkAssetsDirty();
             SyncSerializedState();
             return lastBakeResult.success;
         }
@@ -1097,13 +1351,14 @@ namespace ImpostorSystem.Editor
         private void RefreshPreviews()
         {
             ClearPreviews();
-            if (!HasSuccessfulBake)
+            if (!HasValidImpostorMaterial)
                 return;
 
-            albedoPreview = OctahedralImpostorBaker.LoadPreview(lastBakeResult.albedoAlphaPath);
-            normalPreview = OctahedralImpostorBaker.LoadPreview(lastBakeResult.normalDepthAoPath);
-            maskPreview = OctahedralImpostorBaker.LoadPreview(lastBakeResult.maskPath);
-            lutPreview = OctahedralImpostorBaker.LoadPreview(lastBakeResult.sliceBoundsLutPath);
+            albedoPreview = impostorBaseMaterial.GetTexture("_AlbedoAlphaAtlas") as Texture2D;
+            normalPreview = impostorBaseMaterial.GetTexture("_NormalDepthAOAtlas") as Texture2D;
+            maskPreview = impostorBaseMaterial.GetTexture("_MaskAtlas") as Texture2D;
+            lutPreview = impostorBaseMaterial.GetTexture("_SliceBoundsLUT") as Texture2D;
+            outlinePreview = impostorBaseMaterial.GetTexture("_RadialOutline") as Texture2D;
         }
 
         private void ClearPreviews()
@@ -1112,6 +1367,225 @@ namespace ImpostorSystem.Editor
             normalPreview = null;
             maskPreview = null;
             lutPreview = null;
+            outlinePreview = null;
+        }
+
+        // --- Species state ---
+
+        private SpeciesRecord FindRecord(GameObject prefab)
+        {
+            return prefab == null ? null : speciesRecords.Find(record => record != null && record.prefab == prefab);
+        }
+
+        private SpeciesRecord FindOrAddRecord(GameObject prefab, Material bakedMaterial)
+        {
+            SpeciesRecord record = FindRecord(prefab);
+            if (record != null)
+                return record;
+
+            record = new SpeciesRecord
+            {
+                prefab = prefab,
+                topology = ImpostorMaterialContract.IsValid(bakedMaterial)
+                    ? ImpostorMaterialContract.GetBakedTopology(bakedMaterial)
+                    : SilhouetteTopology.Horizontal8Slice,
+            };
+            speciesRecords.Add(record);
+            return record;
+        }
+
+        private void RecordBuiltPrefab(GameObject built)
+        {
+            lastBuiltPrefabPath = AssetDatabase.GetAssetPath(built);
+            SpeciesRecord record = FindRecord(targetPrefab);
+            if (record != null)
+                record.lodPrefabPath = lastBuiltPrefabPath;
+            MarkAssetsDirty();
+        }
+
+        private static string PrefabGuid(GameObject prefab) =>
+            AssetDatabase.AssetPathToGUID(AssetDatabase.GetAssetPath(prefab));
+
+        // Bakes land in <output folder>/<source GUID>/Impostor.mat (see BakeSettings.outputFolder).
+        private Material SpeciesMaterial(GameObject prefab)
+        {
+            string folder = BakeSettings.NormalizeOutputFolder(bakeSettings.outputFolder);
+            return AssetDatabase.LoadAssetAtPath<Material>(folder + "/" + PrefabGuid(prefab) + "/Impostor.mat");
+        }
+
+        private string LodPrefabPath(GameObject prefab)
+        {
+            SpeciesRecord record = FindRecord(prefab);
+            return record != null && !string.IsNullOrEmpty(record.lodPrefabPath)
+                ? record.lodPrefabPath
+                : DefaultPrefabFolder + "/" + PrefabGuid(prefab) + "/" + prefab.name + "_Impostor.prefab";
+        }
+
+        private void OnFocus()
+        {
+            MarkAssetsDirty();
+        }
+
+        private void RefreshStudioState()
+        {
+            if (!assetsDirty && !rootsDirty && !stateDirty)
+                return;
+
+            string folder = BakeSettings.NormalizeOutputFolder(bakeSettings.outputFolder);
+            if (assetsDirty || folder != discoveredFolder)
+            {
+                bakedSpecies = DiscoverBakedSpecies(folder);
+                discoveredFolder = folder;
+            }
+
+            if (assetsDirty)
+                chunkManifests = StudioSpeciesState.FindChunkManifests();
+            if (assetsDirty || rootsDirty)
+                mergedOutputs = StudioSpeciesState.FindMergedOutputs(chunkManifests);
+            assetsDirty = rootsDirty = stateDirty = false;
+
+            currentState = StudioSpeciesState.Evaluate(
+                impostorBaseMaterial, bakeSettings, IsTargetFailed,
+                AssetDatabase.LoadAssetAtPath<GameObject>(NormalizedOutputPrefabPath),
+                StudioSpeciesState.FindMergedRoots(impostorBaseMaterial, mergedOutputs));
+
+            speciesRecords.RemoveAll(record => record == null || record.prefab == null);
+            var prefabs = speciesRecords.Select(record => record.prefab).ToList();
+            prefabs.AddRange(bakedSpecies.Where(prefab => prefab != null && !prefabs.Contains(prefab)));
+            if (HasValidTargetPrefab && !prefabs.Contains(targetPrefab))
+                prefabs.Add(targetPrefab);
+
+            species.Clear();
+            foreach (GameObject prefab in prefabs)
+                species.Add(CreateSpeciesView(prefab));
+
+            string texturesKey = HasValidImpostorMaterial
+                ? impostorBaseMaterial.GetInstanceID() + "|" + impostorBaseMaterial.GetTag(ImpostorMaterialContract.RevisionTag, false)
+                : string.Empty;
+            if (texturesKey != previewTexturesKey)
+            {
+                previewTexturesKey = texturesKey;
+                RefreshPreviews();
+            }
+
+            string previewKey = ImpostorTopologyPreview.KeyOf(impostorBaseMaterial);
+            if (previewKey != topologyPreviewKey)
+            {
+                // The key is stored only after a successful load so a failed read is retried on the next refresh.
+                topologyPreview = null;
+                topologyPreviewKey = null;
+                if (previewKey.Length > 0)
+                    topologyPreview = ImpostorTopologyPreview.Load(impostorBaseMaterial);
+                topologyPreviewKey = previewKey;
+            }
+        }
+
+        private static List<GameObject> DiscoverBakedSpecies(string folder)
+        {
+            var prefabs = new List<GameObject>();
+            if (BakeSettings.IsValidOutputFolder(folder) && AssetDatabase.IsValidFolder(folder))
+            {
+                foreach (string subfolder in AssetDatabase.GetSubFolders(folder))
+                {
+                    string sourcePath = AssetDatabase.GUIDToAssetPath(Path.GetFileName(subfolder));
+                    var prefab = string.IsNullOrEmpty(sourcePath) ? null : AssetDatabase.LoadAssetAtPath<GameObject>(sourcePath);
+                    if (prefab != null && !prefabs.Contains(prefab) &&
+                        AssetDatabase.LoadAssetAtPath<Material>(subfolder + "/Impostor.mat") != null)
+                    {
+                        prefabs.Add(prefab);
+                    }
+                }
+            }
+
+            return prefabs;
+        }
+
+        private SpeciesView CreateSpeciesView(GameObject prefab)
+        {
+            if (prefab == targetPrefab)
+            {
+                return new SpeciesView
+                {
+                    prefab = prefab,
+                    material = impostorBaseMaterial,
+                    topology = bakeSettings.topology,
+                    legacy = IsLegacy(impostorBaseMaterial),
+                    state = currentState,
+                };
+            }
+
+            Material material = SpeciesMaterial(prefab);
+            bool baked = ImpostorMaterialContract.IsValid(material);
+            SpeciesRecord record = FindRecord(prefab);
+            SilhouetteTopology topology = record != null
+                ? record.topology
+                : baked ? ImpostorMaterialContract.GetBakedTopology(material) : SilhouetteTopology.Horizontal8Slice;
+
+            // Unselected species are only compared on topology; grid and lower views follow their own last bake.
+            BakeSettings settings = bakeSettings;
+            settings.topology = topology;
+            if (baked)
+            {
+                float lower = material.GetFloat("_LowerHemisphereAngle");
+                settings.gridSize = Mathf.RoundToInt(material.GetFloat("_GridSize"));
+                settings.enableLowerHemisphere = lower > 1e-4f;
+                settings.lowerHemisphereAngle = lower;
+            }
+
+            return new SpeciesView
+            {
+                prefab = prefab,
+                material = material,
+                topology = topology,
+                legacy = IsLegacy(material),
+                state = StudioSpeciesState.Evaluate(
+                    material, settings, record != null && record.bakeFailed,
+                    AssetDatabase.LoadAssetAtPath<GameObject>(LodPrefabPath(prefab)),
+                    StudioSpeciesState.FindMergedRoots(material, mergedOutputs)),
+            };
+        }
+
+        private static bool IsLegacy(Material material) =>
+            ImpostorMaterialContract.IsValid(material) &&
+            material.GetTag(ImpostorMaterialContract.RevisionTag, false).Length == 0;
+
+        private SpeciesView SelectedSpecies => species.Find(view => view.prefab == targetPrefab && targetPrefab != null);
+
+        private void SelectSpecies(GameObject prefab)
+        {
+            if (prefab == targetPrefab)
+                return;
+
+            Undo.RecordObject(this, "Select Impostor Species");
+            targetPrefab = prefab;
+            OnTargetPrefabChanged();
+            SyncSerializedState();
+        }
+
+        private void SetTopology(SilhouetteTopology topology)
+        {
+            if (bakeSettings.topology == topology)
+                return;
+
+            Undo.RecordObject(this, "Change Silhouette Topology");
+            bakeSettings.topology = topology;
+            SpeciesRecord record = FindRecord(targetPrefab);
+            if (record != null)
+                record.topology = topology;
+            SyncSerializedState();
+        }
+
+        private void RemoveSpecies(GameObject prefab)
+        {
+            Undo.RecordObject(this, "Remove Impostor Species");
+            speciesRecords.RemoveAll(record => record.prefab == prefab);
+            SyncSerializedState();
+        }
+
+        private void ShowTab(StudioWorkflowTab tab)
+        {
+            activeTab = tab;
+            SyncSerializedState();
         }
 
         private void SetContextStatus(string message, bool isError)
@@ -1123,6 +1597,7 @@ namespace ImpostorSystem.Editor
 
         private void SyncSerializedState()
         {
+            stateDirty = true;
             _serializedObject?.Update();
             RequestTriValidation();
         }
